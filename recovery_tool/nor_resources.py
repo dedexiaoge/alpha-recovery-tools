@@ -27,18 +27,30 @@ COMPONENTS = ('DGU.bin', 'MIS.bin', 'loader_spi.bin', 'pcie_phy_fw.bin',
               'cpapp-b.bin', 'nor_ldr.img')
 
 
-def select_updater(f1):
+def inspect_updater_environment(f1):
+    """Validate source boot files; identify versions separately from tool choice."""
     boot = {name: f1.read(name) for name in q.P1_PINS}
+    checksum = f1.read('p1chksum').splitlines()
+    for name in ('boot/initrd.img', 'boot/vmlinux.bin'):
+        line = hashlib.md5(boot[name]).hexdigest().encode() + b'  ./' + name.encode()
+        q.need(checksum.count(line) == 1, 'updater checksum mismatch: ' + name)
     hashes = {name: q.sha(data) for name, data in boot.items()}
-    for key in UPDATERS:
-        stock = CATALOG['profiles'][key]['files']
-        if all(hashes[name] == stock[name]['sha256'] for name in hashes):
-            checksum = f1.read('p1chksum').splitlines()
-            for name in ('boot/initrd.img', 'boot/vmlinux.bin'):
-                line = hashlib.md5(boot[name]).hexdigest().encode() + b'  ./' + name.encode()
-                q.need(checksum.count(line) == 1, 'updater checksum mismatch: ' + name)
-            return key
-    raise ValueError('unrecognized ILCE-7M4 NOR updater environment')
+    detected = None
+    for key, profile in CATALOG['profiles'].items():
+        stock = profile['files']
+        if all(hashes[name] == stock.get(name, {}).get('sha256') for name in hashes):
+            detected = key
+            break
+    updater = detected if detected in UPDATERS else DEFAULT_UPDATER
+    return {'boot_profile': detected,
+            'official_versions': list(CATALOG['profiles'][detected]['versions']) if detected else [],
+            'updater_profile': updater,
+            'tool_selection': 'matched_profile' if detected in UPDATERS else 'default_fallback'}
+
+
+def select_updater(f1):
+    """Preserve the builder's string API without a boot-hash admission gate."""
+    return inspect_updater_environment(f1)['updater_profile']
 
 
 def cp_components(f8):
@@ -61,12 +73,11 @@ def cp_components(f8):
 def inspect_profile(p1_path, p8_path):
     """Identify the boot environment and validate the restored CP data shape."""
     try:
-        updater = select_updater(Fat(Path(p1_path).read_bytes()))
+        environment = inspect_updater_environment(Fat(Path(p1_path).read_bytes()))
         cpapp = cp_components(Fat(Path(p8_path).read_bytes()))['cpapp-b.bin']
     except (ValueError, KeyError, IndexError, OSError, StockRecoveryError) as exc:
         return {'supported': False, 'profile': None, 'reason': str(exc)}
-    return {'supported': True, 'profile': PROFILE, 'updater_profile': updater,
-            'official_versions': list(CATALOG['profiles'][updater]['versions']),
+    return {'supported': True, 'profile': PROFILE, **environment,
             'cpapp_sha256': q.sha(cpapp), 'cpapp_bytes': len(cpapp)}
 
 def snapshot_profile(snapshot):
