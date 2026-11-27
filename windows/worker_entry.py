@@ -140,6 +140,8 @@ def install() -> None:
     _install_fcntl_lock()
     _install_libusb()
     from recovery_tool import card_connection, sd_card_prepare, task_worker
+    from recovery_tool.windows_restore_io import WindowsRestoreBackend
+    task_worker.Backend = WindowsRestoreBackend
     root = app_root()
     card_connection.APP_ROOT = task_worker.APP_ROOT = root
     card_connection.TASK_ROOT = task_worker.TASK_ROOT = root / "Tasks"

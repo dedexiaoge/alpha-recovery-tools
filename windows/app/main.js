@@ -414,6 +414,9 @@ ipcMain.handle('worker', async (event, request) => {
           if (message.type === 'progress') {
             event.sender.send('worker-progress', message.event);
             log(`${message.event?.stage || 'progress'}: ${message.event?.message || ''}`);
+            if (message.event?.stage?.startsWith('windows_')) {
+              log(`Windows I/O diagnostics: ${JSON.stringify(message.event)}`);
+            }
           } else if (message.type === 'result') finalResult = message.result;
           else if (message.type === 'error') finalError = message;
         }

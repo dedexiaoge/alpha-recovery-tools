@@ -59,7 +59,7 @@ class WindowsWorkerTests(unittest.TestCase):
         from recovery_tool import card_connection, task_worker
         names = ('APP_ROOT','TASK_ROOT','MODE_JOURNAL','TASK_REGISTRY','mounted_usb_volumes')
         original = {name:getattr(card_connection,name) for name in names}
-        worker_names = ('APP_ROOT','TASK_ROOT','MODE_JOURNAL','prepare_card_connection','return_normal','prepare_sd_card','backup_fastboot_state')
+        worker_names = ('Backend','APP_ROOT','TASK_ROOT','MODE_JOURNAL','prepare_card_connection','return_normal','prepare_sd_card','backup_fastboot_state')
         worker_original = {name:getattr(task_worker,name) for name in worker_names}
         try:
             with tempfile.TemporaryDirectory() as tmp, \
