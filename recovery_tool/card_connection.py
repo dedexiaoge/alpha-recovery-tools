@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from datetime import datetime, timezone
+import hashlib
 import json
 from pathlib import Path
 import plistlib
@@ -82,6 +83,8 @@ def native_writer_blockers(*, task_root: Path | None = None, extra_jobs=()) -> l
             return [{"job_dir":str(TASK_REGISTRY), "reason":"unreadable native writer task registry"}]
     blocked = []
     for folder in jobs:
+        if native_wait_timeout_retired(folder):
+            continue
         receipt = folder / "nor-flow.json"
         if not receipt.is_file():
             continue
@@ -114,6 +117,8 @@ def pending_restore_outcomes(current: Path) -> list[dict]:
         if job.resolve() == current or not (job / "task.json").is_file():
             continue
         try:
+            if native_wait_timeout_retired(job):
+                continue
             if json.loads((job / "task.json").read_text()).get("kind") != "scoped_restore":
                 continue
             paths = {
@@ -144,6 +149,8 @@ def _blocking_tasks(task_root: Path) -> list[dict]:
             return [{"job_dir": str(TASK_REGISTRY), "reason": "unreadable task registry"}]
     for task_dir in task_dirs:
         if not task_dir.is_dir() or not (task_dir / "task.json").is_file():
+            continue
+        if native_wait_timeout_retired(task_dir):
             continue
         try:
             kind = json.loads((task_dir / "task.json").read_text())["kind"]
@@ -481,3 +488,144 @@ def prepare_card_connection(*, route: str, transport_factory=FastbootTransport,
     return {"status": "NEEDS_USER_ACTION", "summary": "Sony MSC is present but its card volume is not ready",
             "next_action": "Wait for the camera card volume or use a direct SD reader, then retry",
             "reboot_sent": exit_result["reboot_sent"]}
+
+
+def _timeout_pin(path: Path) -> dict:
+    return {"path": str(path.resolve()), "sha256": digest(path)}
+
+
+def _check_timeout_pin(pin: dict, expected: Path) -> None:
+    if pin != _timeout_pin(expected):
+        raise ValueError("NOR timeout evidence changed: " + str(expected))
+
+
+def _nor_emmc_boundary(job_dir: Path) -> dict:
+    task = json.loads((job_dir / "task.json").read_text())
+    if task.get("kind") != "scoped_restore":
+        raise ValueError("NOR timeout policy requires a verified eMMC restore boundary")
+    journal = job_dir / "scoped-stage/journal.json"
+    if journal.is_file():
+        state = json.loads(journal.read_text())
+        if state.get("status") != "VERIFIED" or state.get("inflight") is not None:
+            raise ValueError("NOR timeout policy requires a verified eMMC restore boundary")
+        return {"manifest": _timeout_pin(job_dir / "scoped-stage/manifest.json"),
+                "journal": _timeout_pin(journal)}
+    # A fresh zero-difference restore has no write transaction: its verified
+    # current/target comparison is the actual completed eMMC boundary.
+    already = job_dir / "already-target.json"
+    state = json.loads(already.read_text())
+    current = job_dir / "current-snapshot/verified.json"
+    target = job_dir / "nor-target-verified.json"
+    target_copy = json.loads(target.read_text())
+    target_digest = hashlib.sha256(target_copy["source_text"].encode("utf-8")).hexdigest()
+    if (target_copy.get("schema") != "nor-target-verified-copy-v1" or
+            target_copy.get("source_sha256") != target_digest):
+        raise ValueError("NOR timeout saved target evidence changed")
+    if (state.get("schema") != "restore-already-target-v1" or
+            state.get("current_verified_sha256") != digest(current) or
+            state.get("target_verified_sha256") != target_digest):
+        raise ValueError("NOR timeout zero-difference eMMC evidence changed")
+    return {"already_target": _timeout_pin(already), "current_verified": _timeout_pin(current),
+            "target_verified": _timeout_pin(target)}
+
+
+def record_nor_emmc_verified(job_dir: Path) -> Path:
+    """Pin the completed restore boundary before the one-shot native entry."""
+    job_dir = Path(job_dir).resolve()
+    if not (job_dir / "scoped-stage/journal.json").is_file():
+        task = json.loads((job_dir / "task.json").read_text())
+        target = Path(task["inputs"]["target_snapshot"]) / "verified.json"
+        raw = target.read_bytes()
+        # Freeze only the small manifest, not backup data. Future moves of the
+        # external backup must never reactivate an already-retired task.
+        durable_json(job_dir / "nor-target-verified.json", {
+            "schema": "nor-target-verified-copy-v1", "source_path": str(target),
+            "source_sha256": hashlib.sha256(raw).hexdigest(), "source_text": raw.decode("utf-8")})
+    boundary = _nor_emmc_boundary(job_dir)
+    path = job_dir / "nor-emmc-verified.json"
+    durable_json(path, {"schema": "nor-emmc-verified-v1", "job_dir": str(job_dir),
+                       "emmc_status": "VERIFIED", "verified_utc": _now(),
+                       "task": _timeout_pin(job_dir / "task.json"), "boundary": boundary})
+    return path
+
+
+def _check_nor_emmc_verified(job_dir: Path, proof_path: Path) -> None:
+    job_dir = job_dir.resolve()
+    if proof_path.resolve() != job_dir / "nor-emmc-verified.json":
+        raise ValueError("NOR timeout proof belongs to another restore")
+    proof = json.loads(proof_path.read_text())
+    if (proof.get("schema") != "nor-emmc-verified-v1" or proof.get("job_dir") != str(job_dir) or
+            proof.get("emmc_status") != "VERIFIED"):
+        raise ValueError("NOR timeout eMMC proof is not verified")
+    _check_timeout_pin(proof["task"], job_dir / "task.json")
+    if proof["boundary"] != _nor_emmc_boundary(job_dir):
+        raise ValueError("NOR timeout eMMC boundary changed")
+
+
+def retire_nor_wait_timeout(job_dir: Path, *, proof_path: Path, elapsed_seconds: float) -> None:
+    """Commit this task's blocker retirement; elapsed time proves no camera outcome."""
+    job_dir = Path(job_dir).resolve()
+    _check_nor_emmc_verified(job_dir, proof_path)
+    receipt = job_dir / "nor-flow.json"
+    state = json.loads(receipt.read_text())
+    job_path = job_dir / "nor-rebuild/job.json"
+    job = json.loads(job_path.read_text())
+    if (elapsed_seconds < 300 or state.get("status") != "WAIT_TIMEOUT" or
+            state.get("nor_wait_timeout") is not True or state.get("nor_outcome") != "UNKNOWN" or
+            state.get("job_id") != job.get("job_id") or
+            state.get("entry", {}).get("status") not in {"REBOOT_ACKNOWLEDGED", "REBOOT_UNCERTAIN"}):
+        raise ValueError("NOR timeout is not an eligible native wait boundary")
+    timeout = job_dir / "nor-wait-timeout.json"
+    durable_json(timeout, {"schema": "nor-wait-timeout-v1", "job_dir": str(job_dir),
+                          "job_id": state["job_id"], "elapsed_seconds": elapsed_seconds,
+                          "wait_limit_seconds": 300, "nor_outcome": "UNKNOWN",
+                          "writer_may_be_active": state["writer_may_be_active"],
+                          "timed_out_utc": _now(), "host_wait_only": True,
+                          "emmc_proof": _timeout_pin(proof_path),
+                          "waiting_receipt": _timeout_pin(job_dir / "nor-wait-before-timeout.json"),
+                          "nor_receipt": _timeout_pin(receipt),
+                          "nor_job": _timeout_pin(job_path)})
+    # Last durable write is the commit. An incomplete/failed retirement stays blocked.
+    durable_json(job_dir / "task-blocker-retirement.json", {
+        "schema": "nor-timeout-task-retirement-v1", "status": "RETIRED",
+        "job_dir": str(job_dir), "job_id": state["job_id"],
+        "reason": "native_normal_return_wait_timeout", "retired_utc": _now(),
+        "timeout": _timeout_pin(timeout)})
+    if not native_wait_timeout_retired(job_dir):
+        raise ValueError("NOR timeout retirement could not be verified")
+
+
+def native_wait_timeout_retired(job_dir: Path) -> bool:
+    """Only a committed, evidence-bound verified-eMMC timeout releases this task."""
+    try:
+        job_dir = Path(job_dir).resolve()
+        marker = json.loads((job_dir / "task-blocker-retirement.json").read_text())
+        if (marker.get("schema") != "nor-timeout-task-retirement-v1" or
+                marker.get("status") != "RETIRED" or marker.get("job_dir") != str(job_dir) or
+                marker.get("reason") != "native_normal_return_wait_timeout"):
+            return False
+        timeout_path = job_dir / "nor-wait-timeout.json"
+        _check_timeout_pin(marker["timeout"], timeout_path)
+        timeout = json.loads(timeout_path.read_text())
+        if (timeout.get("schema") != "nor-wait-timeout-v1" or timeout.get("job_dir") != str(job_dir) or
+                timeout.get("job_id") != marker.get("job_id") or timeout.get("wait_limit_seconds") != 300 or
+                timeout.get("elapsed_seconds", 0) < 300 or timeout.get("nor_outcome") != "UNKNOWN" or
+                timeout.get("host_wait_only") is not True):
+            return False
+        for key, relative in (("emmc_proof", "nor-emmc-verified.json"),
+                              ("nor_receipt", "nor-flow.json"), ("nor_job", "nor-rebuild/job.json"),
+                              ("waiting_receipt", "nor-wait-before-timeout.json")):
+            _check_timeout_pin(timeout[key], job_dir / relative)
+        _check_nor_emmc_verified(job_dir, job_dir / "nor-emmc-verified.json")
+        waiting = json.loads((job_dir / "nor-wait-before-timeout.json").read_text())
+        state = json.loads((job_dir / "nor-flow.json").read_text())
+        if (waiting.get("status") != "WAITING_FOR_NATIVE_NORMAL_RETURN" or
+                waiting.get("entry") != state.get("entry") or waiting.get("job_id") != state.get("job_id")):
+            return False
+        job = json.loads((job_dir / "nor-rebuild/job.json").read_text())
+        return (state.get("status") == "WAIT_TIMEOUT" and state.get("nor_wait_timeout") is True and
+                state.get("nor_outcome") == "UNKNOWN" and state.get("job_id") == job.get("job_id") == marker["job_id"] and
+                type(state.get("writer_may_be_active")) is bool and
+                timeout.get("writer_may_be_active") is state["writer_may_be_active"])
+    except (OSError, ValueError, KeyError, TypeError, AttributeError):
+        return False

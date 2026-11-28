@@ -12,7 +12,8 @@ from uuid import uuid4
 
 from . import nor_rebuild as w, nor_qualification as q, write_transaction as tx
 from . import nor_resources
-from .card_connection import native_entry_has_no_write, return_normal
+from .card_connection import (native_entry_has_no_write, return_normal, record_nor_emmc_verified,
+                              retire_nor_wait_timeout, native_wait_timeout_retired)
 from .nor_qualification_device import _capture_identity, verify_live_sources
 from .transport import observe_normal_camera_usb
 
@@ -49,7 +50,7 @@ def _read_regions(folder, specs, factory, *, progress):
 
 def run_job(job_path, task, *, backend, receipt_path, progress=None,
             normal_probe=observe_normal_camera_usb, normal_return=return_normal,
-            sleep=time.sleep, monotonic=time.monotonic):
+            sleep=time.sleep, monotonic=time.monotonic, emmc_verified_proof=None):
     progress = progress or (lambda event: None)
     transport_factory = backend.transport_factory
     managed = getattr(backend, 'backup_fastboot_state', None) is not None
@@ -90,8 +91,9 @@ def run_job(job_path, task, *, backend, receipt_path, progress=None,
             progress({'stage':'entry_reboot_uncertain','message':'Entry may already be running; retaining the lock and observing without another reboot'})
         q.need(installed['status'] in ('REBOOT_ACKNOWLEDGED','REBOOT_UNCERTAIN'),
                'entry did not reach its one-reboot boundary')
+        started=monotonic()  # The bound starts at the entry reboot boundary, not local preparation.
         status.update(status='WAITING_FOR_NATIVE_NORMAL_RETURN',entry=installed);save()
-        started=monotonic();last=-10
+        last=-10
         while True:
             elapsed=int(monotonic()-started)
             if elapsed-last>=10:
@@ -101,7 +103,28 @@ def run_job(job_path, task, *, backend, receipt_path, progress=None,
             except Exception as exc:
                 ordinary=None;progress({'stage':'normal_usb_probe','error':str(exc)})
             if ordinary and ordinary.get('status') in {'MSC','NORMAL_USB'}:break
-            sleep(0.5)
+            elapsed_seconds = monotonic() - started
+            if emmc_verified_proof is not None and elapsed_seconds >= 300:
+                # Stop observing only. Never infer native completion or send a camera command.
+                tx.durable_json(folder.parent/'nor-wait-before-timeout.json', status)
+                status.update(status='WAIT_TIMEOUT', nor_wait_timeout=True, nor_outcome='UNKNOWN',
+                              wait_limit_seconds=300, elapsed_seconds=elapsed_seconds,
+                              timed_out_utc=now(), previous_status='WAITING_FOR_NATIVE_NORMAL_RETURN')
+                save()
+                progress({'stage':'restore_nor_wait_timeout', 'message':'Native normal-return wait timed out; recording task blocker retirement',
+                          'elapsed_seconds':elapsed_seconds, 'nor_wait_timeout':True})
+                retire_nor_wait_timeout(folder.parent, proof_path=Path(emmc_verified_proof),
+                                        elapsed_seconds=elapsed_seconds)
+                try:
+                    progress({'stage':'restore_nor_wait_timeout',
+                              'message':'Host wait stopped; verified-eMMC timeout task blocker retirement committed',
+                              'elapsed_seconds':elapsed_seconds, 'emmc_status':'VERIFIED',
+                              'nor_wait_timeout':True, 'task_blocker_retired':True})
+                except Exception:
+                    # Observer delivery cannot undo a committed durable retirement.
+                    pass
+                return status
+            sleep(min(0.5, max(0, 300 - elapsed_seconds)) if emmc_verified_proof is not None else 0.5)
         normal={'schema':'nor-rebuild-normal-usb-observation-v1','job_id':job['job_id'],
                 'job_manifest':q.file_pin(job_path),'observed_utc':now(),'elapsed_seconds':elapsed,'usb':ordinary}
         tx.durable_json(folder/'native-normal-usb.json',normal)
@@ -170,6 +193,12 @@ def run_job(job_path, task, *, backend, receipt_path, progress=None,
         progress({'stage':'restore_nor_normal','message':'Native rebuild and entry cleanup verified',**status})
         return status
     except BaseException as exc:
+        if status.get('status') == 'WAIT_TIMEOUT':
+            # Timeout/retirement receipts are pinned once committed. Diagnostics
+            # must never mutate them, including a transient post-commit I/O error.
+            tx.durable_json(folder.parent/'nor-wait-timeout-error.json',
+                            {'error':repr(exc), 'stopped_utc':now(), 'phase':'native_wait_timeout'})
+            raise
         if status['status'] == 'PREPARED' and native_entry_has_no_write(folder.parent):
             status.update(status='ENTRY_NO_WRITE',writer_may_be_active=False)
         status.update(error=repr(exc),stopped_utc=now());save();raise
@@ -238,6 +267,16 @@ def _completed_result(folder, status):
     return result
 
 
+def _timeout_result(job_dir, status):
+    q.need(native_wait_timeout_retired(job_dir), 'NOR wait timed out but task retirement is not committed')
+    result = _base('WAIT_TIMEOUT', reason='native_normal_return_wait_timeout',
+                   receipt=Path(job_dir)/'nor-flow.json', executed=True)
+    result.update(status='INCOMPLETE', emmc_status='VERIFIED', nor_wait_timeout=True,
+                  task_blocker_retired=True, nor=status, normal_return_handled=True,
+                  reboot_sent=False, normal_mode_status='NEEDS_USER_ACTION', current_mode='UNKNOWN')
+    return result
+
+
 def finish(job_dir, task, emmc, *, backend, progress=None):
     """Finalize a verified eMMC restore once, preserving its separate outcome."""
     job_dir = Path(job_dir)
@@ -253,6 +292,9 @@ def finish(job_dir, task, emmc, *, backend, progress=None):
     try:
         if receipt.exists():
             prior = json.loads(receipt.read_text())
+            if prior.get('status') == 'WAIT_TIMEOUT':
+                entered = True  # A read/mapping error must not trigger an automatic mode exit.
+                return _timeout_result(job_dir, prior)
             if prior.get('status') == 'COMPLETE':
                 return _completed_result(folder, prior)
             if prior.get('status') in {'PREPARED', 'ENTRY_NO_WRITE'} and native_entry_has_no_write(job_dir):
@@ -305,8 +347,12 @@ def finish(job_dir, task, emmc, *, backend, progress=None):
         sources, manifests = q.capture_pins(capture/'capture-receipt.json')
         w.build(sources, manifests, resources['sony_body'], resources['loader_tar'], folder,
                 source_kind='capture', mksquashfs=str(resources['mksquashfs']))
+        emmc_proof = record_nor_emmc_verified(job_dir)
         entered = True  # From here the flow owns all mode exits, including errors.
-        status = run_job(folder/'job.json', task, backend=backend, receipt_path=receipt, progress=progress)
+        status = run_job(folder/'job.json', task, backend=backend, receipt_path=receipt, progress=progress,
+                         emmc_verified_proof=emmc_proof)
+        if status['status'] == 'WAIT_TIMEOUT':
+            return _timeout_result(job_dir, status)
         if status['status'] != 'COMPLETE':
             result = _base('INCOMPLETE', reason='cleanup_verified_normal_return_uncertain',receipt=receipt,executed=True)
             result.update(nor_array_verified=True,nor_companion_verified=True,nor_cleanup_completed=True,
@@ -316,8 +362,12 @@ def finish(job_dir, task, emmc, *, backend, progress=None):
     except Exception as exc:
         saved = json.loads(receipt.read_text()) if receipt.is_file() else {}
         active = bool(saved.get('writer_may_be_active'))
-        saved.update(error=str(exc),stopped_utc=now())
-        tx.durable_json(receipt,saved)
+        if saved.get('status') == 'WAIT_TIMEOUT':
+            tx.durable_json(job_dir/'nor-wait-timeout-error.json',
+                            {'error':str(exc), 'stopped_utc':now(), 'phase':'nor_finish'})
+        else:
+            saved.update(error=str(exc),stopped_utc=now())
+            tx.durable_json(receipt,saved)
         result = _base('NOT_STARTED' if saved.get('status') == 'ENTRY_NO_WRITE' else
                        'UNKNOWN' if active else 'INCOMPLETE', reason=str(exc), receipt=receipt,
                        executed=bool(saved.get('entry') or active))

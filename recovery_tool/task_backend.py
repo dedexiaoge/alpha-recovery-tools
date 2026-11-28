@@ -1435,7 +1435,11 @@ class Backend:
             skipped.append({"name":"cp-nor", "reason":
                             "native_rebuild_unsupported_profile" if nor["nor_status"] == "UNSUPPORTED"
                             else "native_rebuild_not_completed", "detail":nor.get("nor_skip_reason")})
-            if nor["nor_status"] in {"INCOMPLETE", "UNKNOWN"}:
+            if nor["nor_status"] == "WAIT_TIMEOUT":
+                result.update(status="INCOMPLETE",
+                              summary="eMMC restore verified; native NOR return timed out after five minutes; task blocker retired",
+                              next_action="Power off, disconnect all USB, remove battery for one minute, reconnect and check connections; start a new restore from the same backup")
+            elif nor["nor_status"] in {"INCOMPLETE", "UNKNOWN"}:
                 result.update(status="UNKNOWN_AFTER_WRITE" if nor["nor_status"] == "UNKNOWN" else "INCOMPLETE",
                               summary="eMMC restore verified; native NOR rebuild did not complete",
                               next_action="Review the saved native NOR receipt before another camera operation")

@@ -1,6 +1,9 @@
 // The source copy is Chinese; every user-facing source phrase has an English rendering.
 // Runtime values (paths, model names, receipt statuses and worker logs) remain unchanged.
 const english = {
+  '第一部分：存储恢复已完成并验证。\n启动数据重建（NOR）未在 5 分钟内返回确认，结果尚未确认。本次电脑端等待已结束，旧任务已解除阻塞。备份和本次日志均已保留。\n请按以下步骤重新开始：\n1. 将相机电源拨到 OFF。\n2. 断开相机的所有 USB 连接及其他外部供电，取出电池，等待 1 分钟。\n3. 装回电池，在关机状态下接好 Multi 插头、USB 1（RP2040）和 USB 2（DATA）。\n4. 将相机电源拨到 ON，立即点击“检查连接”。\n5. 进入“恢复已保存状态”，保留所选的同一份备份，点击“从所选备份重新开始”。\n新任务会重新比较当前内容，只处理仍与备份不同的部分。': 'Part 1: Storage restore is complete and verified.\nThe startup data rebuild (NOR) did not return confirmation within 5 minutes. Its result remains unconfirmed. The computer has stopped waiting, and the previous task no longer blocks a new task. Your backup and the logs from this attempt have been retained.\nTo start again:\n1. Set the camera power switch to OFF.\n2. Disconnect all USB connections and other external power from the camera, remove the battery, and wait 1 minute.\n3. Reinsert the battery. With the camera off, connect the Multi plug, USB 1 (RP2040), and USB 2 (DATA).\n4. Set the camera power switch to ON, then immediately click “Check connection”.\n5. Open “Restore saved state”, keep the same backup selected, and click “Start again from selected backup”.\nThe new task compares the current contents and handles only the remaining differences from the backup.',
+  '存储恢复已完成，正在等待启动数据重建返回；最多等待 5 分钟。': 'Storage restore is complete. Waiting for the startup data rebuild to return; the maximum wait is 5 minutes.',
+  '存储恢复已完成；启动数据重建结果尚未确认。': 'Storage restore is complete; startup data rebuild is still unconfirmed.',
   '连接稳定性测试': 'Connection stability test',
   '检查连接稳定性': 'Check connection stability',
   '测试持续 5 分钟，每 5 秒检查 RP2040 和 DATA 连接。会进入临时 RAM 恢复模式，不执行备份或 eMMC／NOR 写入。': 'Runs for 5 minutes, checking RP2040 and DATA every 5 seconds. Enters temporary RAM recovery mode without backups or eMMC/NOR writes.',

@@ -124,7 +124,7 @@ function handleProgress(event) {
     restore_nor_reconnect: '启动数据阶段：正在重新连接相机…',
     restore_nor_prepare: '存储恢复已验证，正在准备重建启动数据…',
     restore_nor_install: '正在准备相机启动数据重建…',
-    restore_nor_wait: '正在重建并校验启动数据，请保持供电和连接…',
+    restore_nor_wait: '存储恢复已完成，正在等待启动数据重建返回；最多等待 5 分钟。',
     restore_nor_collect: '正在核对启动数据重建结果…',
     restore_nor_cleanup: '正在清理临时恢复入口…', restore_nor_normal: '正在返回正常模式',
     return_normal: '正在返回正常模式',
@@ -301,6 +301,12 @@ async function stockOutcome(kind) {
     setText('stockTimer', ''); byId('stockChecks').hidden = false; byId('sdBack').hidden = false;
   }
 }
+function norWaitTimeoutText(result) {
+  if (result?.nor_wait_timeout !== true || result.emmc_status !== 'VERIFIED' ||
+      result.nor_status !== 'WAIT_TIMEOUT' || result.task_blocker_retired !== true) return null;
+  return '第一部分：存储恢复已完成并验证。\n启动数据重建（NOR）未在 5 分钟内返回确认，结果尚未确认。本次电脑端等待已结束，旧任务已解除阻塞。备份和本次日志均已保留。\n请按以下步骤重新开始：\n1. 将相机电源拨到 OFF。\n2. 断开相机的所有 USB 连接及其他外部供电，取出电池，等待 1 分钟。\n3. 装回电池，在关机状态下接好 Multi 插头、USB 1（RP2040）和 USB 2（DATA）。\n4. 将相机电源拨到 ON，立即点击“检查连接”。\n5. 进入“恢复已保存状态”，保留所选的同一份备份，点击“从所选备份重新开始”。\n新任务会重新比较当前内容，只处理仍与备份不同的部分。';
+}
+
 async function startRestore() {
   if (!byId('restorePower').checked) return setText('restoreResult', '请确认稳定供电。');
   if (!state.controlVerified) return setText('restoreResult', '请先检查转接头。');
@@ -333,7 +339,11 @@ async function startRestore() {
     state.planned = result.planned_fragments ?? state.planned;
     state.verified = result.verified_fragments ?? state.verified;
     state.failed = result.failed_fragments ?? state.failed;
-    if (result.restore_previous_pending) setText('restoreResult',
+    const timeoutText = norWaitTimeoutText(result);
+    if (timeoutText) {
+      setText('restoreResult', timeoutText);
+      status('存储恢复已完成；启动数据重建结果尚未确认。', 'warning');
+    } else if (result.restore_previous_pending) setText('restoreResult',
       '上次恢复的写入或重启结果尚未确认。请先确认相机已回到普通 USB 模式，再选同一份备份重新开始。');
     else if (result.emmc_status === 'VERIFIED' && result.nor_status === 'NOT_STARTED') {
       const reason = value(result, 'nor_skip_reason');
@@ -485,7 +495,7 @@ function updateTimers() {
   if (state.restoreStarted) setText('restoreTimer', `恢复已进行 ${elapsed(state.restoreStarted, state.restoreFinished || Date.now())}`);
   if (state.norStarted) {
     const estimate = state.norWriterStarted && !state.norFinished ?
-      '启动数据重建预计约 3 分钟；请保持供电和连接。\n' : '';
+      '存储恢复已完成，正在等待启动数据重建返回；最多等待 5 分钟。\n' : '';
     setText('norTimer', estimate + `启动数据阶段已进行 ${elapsed(state.norStarted, state.norFinished || Date.now())}`);
   }
   if (state.planned != null && state.restorePhase === 'write') {

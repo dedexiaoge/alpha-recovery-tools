@@ -46,14 +46,45 @@ private func restoreSkippedText(_ result: [String: Any]) -> String? {
     return "跳过区域：\(names)"
 }
 
+private let norWaitTimeoutMessage = """
+第一部分：存储恢复已完成并验证。
+启动数据重建（NOR）未在 5 分钟内返回确认，结果尚未确认。本次电脑端等待已结束，旧任务已解除阻塞。备份和本次日志均已保留。
+请按以下步骤重新开始：
+1. 将相机电源拨到 OFF。
+2. 断开相机的所有 USB 连接及其他外部供电，取出电池，等待 1 分钟。
+3. 装回电池，在关机状态下接好 Multi 插头、USB 1（RP2040）和 USB 2（DATA）。
+4. 将相机电源拨到 ON，立即点击“检查连接”。
+5. 进入“恢复已保存状态”，保留所选的同一份备份，点击“从所选备份重新开始”。
+新任务会重新比较当前内容，只处理仍与备份不同的部分。
+"""
+
+private func restoreNORWaitTimeoutText(_ result: [String: Any]) -> String? {
+    guard result["nor_wait_timeout"] as? Bool == true,
+          result["emmc_status"] as? String == "VERIFIED",
+          result["nor_status"] as? String == "WAIT_TIMEOUT",
+          result["task_blocker_retired"] as? Bool == true else { return nil }
+    return norWaitTimeoutMessage
+}
+
 private let englishText: [String: String] = [
+    norWaitTimeoutMessage: """
+Part 1: Storage restore is complete and verified.
+The startup data rebuild (NOR) did not return confirmation within 5 minutes. Its result remains unconfirmed. The computer has stopped waiting, and the previous task no longer blocks a new task. Your backup and the logs from this attempt have been retained.
+To start again:
+1. Set the camera power switch to OFF.
+2. Disconnect all USB connections and other external power from the camera, remove the battery, and wait 1 minute.
+3. Reinsert the battery. With the camera off, connect the Multi plug, USB 1 (RP2040), and USB 2 (DATA).
+4. Set the camera power switch to ON, then immediately click “Check connection”.
+5. Open “Restore saved state”, keep the same backup selected, and click “Start again from selected backup”.
+The new task compares the current contents and handles only the remaining differences from the backup.
+""",
+    "存储恢复已完成，正在等待启动数据重建返回；最多等待 5 分钟。": "Storage restore is complete. Waiting for the startup data rebuild to return; the maximum wait is 5 minutes.",
+
     "存储恢复已验证，正在准备重建启动数据…": "Storage restore verified; preparing to rebuild startup data…",
     "正在准备相机启动数据重建…": "Preparing camera startup data rebuild…",
-    "正在重建并校验启动数据，请保持供电和连接…": "Rebuilding and verifying startup data; keep power and cables connected…",
     "正在核对启动数据重建结果…": "Checking startup data rebuild results…",
     "正在清理临时恢复入口…": "Cleaning temporary recovery entry…",
     "正在返回普通相机模式…": "Returning to normal camera mode…",
-    "启动数据重建预计约 3 分钟；请保持供电和连接。": "Startup data rebuild is estimated at about 3 minutes; keep power and cables connected.",
     "启动数据阶段已进行 ": "Startup data stage elapsed: ",
     "重建启动数据": "Rebuilding startup data",
     "存储恢复与启动数据重建已验证，相机已返回普通模式。请检查取景与菜单是否正常。": "Storage restore and startup data rebuild verified; the camera returned to normal mode. Check that live view and menus work.",
@@ -1140,7 +1171,7 @@ private final class WorkerClient {
             case "snapshot_nor_profile": self.stage = "正在核对备份的启动数据配置…"
             case "restore_nor_prepare": self.stage = "存储恢复已验证，正在准备重建启动数据…"
             case "restore_nor_install": self.stage = "正在准备相机启动数据重建…"
-            case "restore_nor_wait": self.stage = "正在重建并校验启动数据，请保持供电和连接…"
+            case "restore_nor_wait": self.stage = "存储恢复已完成，正在等待启动数据重建返回；最多等待 5 分钟。"
             case "restore_nor_collect": self.stage = "正在核对启动数据重建结果…"
             case "restore_nor_cleanup": self.stage = "正在清理临时恢复入口…"
             case "restore_nor_normal": self.stage = "正在返回普通相机模式…"
@@ -1998,7 +2029,13 @@ private final class WorkerClient {
             self.restoreHasSkippedRegions = warning != nil
             self.restoreSkippedLabel = warning
             self.restoreHasPartialOutcome = restoreStatus == "PARTIAL"
-            if restoreStatus == "PARTIAL" {
+            if let timeoutText = restoreNORWaitTimeoutText(result) {
+                self.restoreFullyVerified = false
+                self.restoreHasSkippedRegions = false
+                self.restoreSkippedLabel = nil
+                self.restoreHasPartialOutcome = false
+                self.taskMessage = timeoutText
+            } else if restoreStatus == "PARTIAL" {
                 let failed = result["failed_fragments"] as? Int ?? 0
                 self.taskMessage = failed > 0 ?
                     "恢复流程已完成，\(failed)处写入校验未通过" :
@@ -2283,7 +2320,7 @@ private struct ContentView: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
             HStack {
-                Text(t("ILCE-7M4 恢复工具  0.1.56"))
+                Text(t("ILCE-7M4 恢复工具  0.1.57"))
                     .font(.title2.bold())
                 Spacer()
                 Picker("语言 / Language", selection: $language) {
@@ -2673,7 +2710,7 @@ private struct ContentView: View {
                         let stop = model.restoreNORFinishedAt ?? context.date
                         VStack(alignment: .leading, spacing: 4) {
                             if model.restoreNORFinishedAt == nil {
-                                Text(t("启动数据重建预计约 3 分钟；请保持供电和连接。"))
+                                Text(t("存储恢复已完成，正在等待启动数据重建返回；最多等待 5 分钟。"))
                                     .font(.caption).foregroundStyle(.secondary)
                             }
                             Text(t("启动数据阶段已进行 \(elapsedStockTime(since: started, now: stop))"))
@@ -2830,7 +2867,7 @@ private struct ContentView: View {
                     if page == .restore && state == "busy_nor" {
                         model.restoreNORStartedAt = Date().addingTimeInterval(-91)
                         model.restoreNORStatus = "RUNNING"
-                        model.stage = "正在重建并校验启动数据，请保持供电和连接…"
+                        model.stage = "存储恢复已完成，正在等待启动数据重建返回；最多等待 5 分钟。"
                     }
                     model.restorePlannedFragments = state == "busy_indeterminate" ? nil : 12000
                     model.restoreVerifiedFragments = 10567
@@ -3827,7 +3864,7 @@ private struct ContentView: View {
                     }
                     RunLoop.main.run(mode: .default, before: Date().addingTimeInterval(0.01))
                 }
-                guard observed.contains("正在重建并校验启动数据，请保持供电和连接…"),
+                guard observed.contains("存储恢复已完成，正在等待启动数据重建返回；最多等待 5 分钟。"),
                       observed.contains("正在核对启动数据重建结果…"),
                       observed.contains("正在清理临时恢复入口…"),
                       observed.contains("正在返回普通相机模式…"),
@@ -3839,7 +3876,7 @@ private struct ContentView: View {
                       !model.restoreHasSkippedRegions,
                       model.restoreFailureObserved == (scenario == "restore_nor_failed"),
                       translatedText("启动数据阶段已进行 01:31", language: AppLanguage.english) == "Startup data stage elapsed: 01:31",
-                      translatedText("启动数据重建预计约 3 分钟；请保持供电和连接。", language: AppLanguage.english).contains("about 3 minutes") else {
+                      translatedText("存储恢复已完成，正在等待启动数据重建返回；最多等待 5 分钟。", language: AppLanguage.english).contains("5 minutes") else {
                     throw NSError(domain: "NORFlowResult", code: 1)
                 }
                 model.selectRestoreTarget(base.appendingPathComponent("fresh-snapshot"))
@@ -3847,6 +3884,50 @@ private struct ContentView: View {
                       model.restoreNORStatus.isEmpty, !model.restoreFullyVerified else {
                     throw NSError(domain: "NORStaleState", code: 1)
                 }
+            }
+            let timeoutResult: [String: Any] = ["status": "INCOMPLETE", "emmc_status": "VERIFIED",
+                "nor_status": "WAIT_TIMEOUT", "nor_wait_timeout": true, "task_blocker_retired": true]
+            guard restoreNORWaitTimeoutText(timeoutResult) != nil,
+                  translatedText(norWaitTimeoutMessage, language: AppLanguage.english).contains("wait 1 minute"),
+                  translatedText(norWaitTimeoutMessage, language: AppLanguage.english).contains("immediately click"),
+                  !translatedText(norWaitTimeoutMessage, language: AppLanguage.english).contains("第一部分") else {
+                throw NSError(domain: "NORTimeoutTranslation", code: 1)
+            }
+            for key in ["emmc_status", "nor_status", "nor_wait_timeout", "task_blocker_retired"] {
+                var incomplete = timeoutResult
+                incomplete.removeValue(forKey: key)
+                guard restoreNORWaitTimeoutText(incomplete) == nil else {
+                    throw NSError(domain: "NORTimeoutQualification", code: 1)
+                }
+            }
+            setenv("CAMERA_RECOVERY_FAKE_SCENARIO", "restore_nor_timeout", 1)
+            let timedOut = RecoveryModel()
+            timedOut.page = .restore
+            timedOut.controlVerified = true
+            timedOut.powerConfirmed = true
+            let sameBackup = base.appendingPathComponent("timeout-snapshot")
+            timedOut.restoreTarget = sameBackup
+            timedOut.startRestore()
+            let timeoutDeadline = Date().addingTimeInterval(10)
+            while timedOut.restoreFinishedAt == nil && Date() < timeoutDeadline {
+                RunLoop.main.run(mode: .default, before: Date().addingTimeInterval(0.01))
+            }
+            guard !timedOut.busy, !timedOut.restoreFullyVerified, timedOut.restoreFailureObserved,
+                  !timedOut.restoreHasSkippedRegions, !timedOut.restoreHasPartialOutcome,
+                  timedOut.restoreNORStatus == "WAIT_TIMEOUT", timedOut.restoreTarget == sameBackup,
+                  timedOut.taskMessage == norWaitTimeoutMessage,
+                  timedOut.taskMessage.contains("等待 1 分钟"),
+                  timedOut.taskMessage.contains("旧任务已解除阻塞") else {
+                throw NSError(domain: "NORTimeoutResult", code: 1)
+            }
+            let previousJob = timedOut.testRestoreJob
+            timedOut.startRestore()
+            let retryDeadline = Date().addingTimeInterval(10)
+            while timedOut.restoreFinishedAt == nil && Date() < retryDeadline {
+                RunLoop.main.run(mode: .default, before: Date().addingTimeInterval(0.01))
+            }
+            guard timedOut.testRestoreJob != previousJob, timedOut.restoreTarget == sameBackup else {
+                throw NSError(domain: "NORTimeoutFreshTask", code: 1)
             }
             setenv("CAMERA_RECOVERY_FAKE_SCENARIO", "restore_nor_unsupported", 1)
             let unsupported = RecoveryModel()

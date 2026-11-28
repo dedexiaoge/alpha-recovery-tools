@@ -132,6 +132,15 @@ def main() -> None:
                        "normal_mode_status": "NEEDS_USER_ACTION", "current_mode": "UNKNOWN"}
                       if attempts == 1 else
                       {"status": "VERIFIED", "summary": "Offline fresh recovery verified"})
+        elif scenario == "restore_nor_timeout":
+            print(json.dumps({"type": "progress", "event": {
+                "stage": "restore_nor_wait", "message": "Offline waiting for NOR return", "elapsed_seconds": 300}}), flush=True)
+            time.sleep(0.12)
+            result = {"status": "INCOMPLETE", "emmc_status": "VERIFIED", "nor_status": "WAIT_TIMEOUT",
+                      "nor_wait_timeout": True, "task_blocker_retired": True, "normal_return_handled": True,
+                      "normal_mode_status": "NEEDS_USER_ACTION", "current_mode": "UNKNOWN",
+                      "success_with_skips": True, "skipped_regions": [{"name": "cp-nor", "reason": "not_captured"}],
+                      "summary": "NOR writer return not confirmed within host wait"}
         elif scenario == "restore_nor_unsupported":
             result = {"status": "VERIFIED", "nor_status": "UNSUPPORTED", "nor_executed": False,
                       "success_with_skips": True, "skipped_regions": [{"name": "cp-nor",
