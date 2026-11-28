@@ -32,6 +32,18 @@
         <div class="card"><h2>连接示意图</h2><img class="wiring" data-artwork="compact-full" src="artwork/compact-full.png" alt="Multi 接相机，USB 1 和 USB 2 接电脑"><p>先将 Multi 插头接相机、USB 1 和 USB 2 的 USB-C 插头接电脑；再打开相机，立即点击“检查连接”进入临时恢复模式并读取 USB 2。</p>
           <div class="actions"><button class="primary" id="checkConnection">检查连接</button><button id="probeControl" hidden>只检查转接头</button></div>
           <p class="result" id="connectionResult">尚未检查。</p>
+          <div class="stability-check">
+            <h3>连接稳定性测试</h3>
+            <p id="stabilityDescription">测试持续 5 分钟，每 5 秒检查 RP2040 和 DATA 连接。会进入临时 RAM 恢复模式，不执行备份或 eMMC／NOR 写入。</p>
+            <div class="actions"><button id="startStability">检查连接稳定性</button><button id="stopStability" hidden disabled>停止测试</button></div>
+            <div id="stabilityPanel" hidden>
+              <div class="restore-stage" role="status"><span id="stabilitySpinner" class="spinner" aria-hidden="true" hidden></span><span id="stabilityPhase"></span></div>
+              <p id="stabilityTimer" class="timer"></p>
+              <progress id="stabilityProgress" max="300" value="0" aria-labelledby="stabilityTimer"></progress>
+              <p id="stabilityCounts"></p><p id="stabilityLast"></p>
+            </div>
+            <p id="stabilityResult" class="result" aria-live="polite"></p>
+          </div>
           <div id="fastbootDriver" hidden>
             <p id="fastbootDriverStatus"></p>
             <p>在 Zadig 中打开 Device → Load Preset Device，载入 A7M4-Fastboot.cfg。确认设备为 18D1:4EE0、驱动为 WinUSB 后安装。</p>
@@ -125,5 +137,6 @@
   <script src="i18n.js"></script>
   <script src="renderer.js"></script>
   <script src="backup.js"></script>
+  <script src="stability.js"></script>
 </body>
 </html>

@@ -62,6 +62,9 @@ def handle(request: dict, backend: Backend | None = None):
                 register_task(Path(request["output_dir"]))
         elif action == "connection_probe":
             result = backend.connection_probe(progress, **model_options)
+        elif action == "connection_stability":
+            result = backend.connection_stability(request["stop_file"], progress,
+                                                  **model_options)
         elif action == "connection_enter_ram":
             result = backend.connection_enter_ram(confirmed=request.get("confirmed") is True,
                                                   progress=progress, **model_options)

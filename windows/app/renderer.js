@@ -107,6 +107,7 @@ function showRestorePhase(phase, label = '') {
 }
 
 function handleProgress(event) {
+  if (event.stage === 'connection_stability') return;
   const stage = {
     control: '正在验证 USB 1', bridge: '正在进入临时恢复模式', data: '正在验证 USB 2',
     prepare: '正在准备任务', reconcile: '正在检查设备', capture: '正在备份',

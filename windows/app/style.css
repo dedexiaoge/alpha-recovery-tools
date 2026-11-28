@@ -38,3 +38,10 @@ main{display:flex;flex-direction:column;overflow:hidden;min-height:0}.page.activ
 #sdUsageTips li + li { margin-top: 6px; }
 
 #bootSteps { color: #b91c1c; font-weight: 700; line-height: 1.6; }
+
+.stability-check{border-top:1px solid #ddd;margin-top:16px;padding-top:2px}
+#stabilityCounts,#stabilityLast{font-variant-numeric:tabular-nums;white-space:pre-line}
+#stabilityProgress{margin:0 0 12px;height:7px}
+.card .result.stability-success{color:#26643a;font-weight:600}
+.card .result.stability-warning{color:#805900;font-weight:600}
+.card .result.stability-error{color:#a13e31;font-weight:600}

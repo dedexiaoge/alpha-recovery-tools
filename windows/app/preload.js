@@ -13,6 +13,7 @@ contextBridge.exposeInMainWorld('camera', Object.freeze({
   readLogs: () => ipcRenderer.invoke('read-logs'),
   confirm: (title, detail, language) => ipcRenderer.invoke('confirm', title, detail, language),
   run: request => ipcRenderer.invoke('worker', request),
+  stopStability: () => ipcRenderer.invoke('stop-stability'),
   exportLogs: taskDirs => ipcRenderer.invoke('export-logs', taskDirs),
   onProgress: callback => {
     const listener = (_event, detail) => callback(detail);

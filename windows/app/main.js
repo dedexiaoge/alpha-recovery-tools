@@ -2,11 +2,13 @@ const { app, BrowserWindow, dialog, ipcMain, shell } = require('electron');
 const fs = require('node:fs');
 const path = require('node:path');
 const { spawn } = require('node:child_process');
+const { randomUUID } = require('node:crypto');
 const { fastbootDriverStatus } = require('./fastboot-driver');
 const { removeFastboot, windowsExecutor } = require('../attach_profile/driver-maintenance');
 
 let mainWindow;
 let workerBusy = false;
+let activeStability = null;
 let smokeSameCameraRequests = 0;
 
 function userRoot() {
@@ -237,6 +239,35 @@ function createWindow() {
         remove.click();
         await waitFor(() => document.getElementById('fastbootRemovalResult').textContent.includes('Disconnect the camera DATA USB'),
                       'Driver removal did not report the read-only inspection result');
+        if (!document.getElementById('startStability') || !document.getElementById('checkConnection') ||
+            !document.getElementById('removeFastbootWinUsb')) throw new Error('Stability UI removed existing controls');
+        const stable = window.connectionStability.start();
+        await waitFor(() => state.busy && !document.getElementById('stopStability').disabled,
+                      'Stability test did not reserve the worker or enable Stop');
+        if (!document.getElementById('checkConnection').disabled) throw new Error('Other operation enabled during stability test');
+        let excluded = false;
+        try { await window.camera.run({action:'connection_probe'}); }
+        catch (error) { excluded = error.message.includes('Another camera task'); }
+        if (!excluded) throw new Error('Stability worker did not exclude concurrent camera actions');
+        await stable;
+        if (!document.getElementById('stabilityResult').classList.contains('stability-success') ||
+            !document.getElementById('stabilityTimer').textContent.includes('05:00') ||
+            !document.getElementById('stabilityCounts').textContent.includes('Expected Fastboot rebuilds: 1'))
+          throw new Error('Expected Fastboot rebuild did not finish as a successful stability check');
+        const cancelStable = window.connectionStability.start();
+        await waitFor(() => /Checks: [1-9]/.test(document.getElementById('stabilityCounts').textContent),
+                      'Cancellation fixture did not emit a sample');
+        document.getElementById('stopStability').click();
+        await cancelStable;
+        if (!document.getElementById('stabilityResult').classList.contains('stability-warning') ||
+            document.getElementById('stabilityResult').classList.contains('stability-success') ||
+            !document.getElementById('stopStability').hidden)
+          throw new Error('Stopped stability test was presented as passed');
+        window.localization.applyLanguage('zh');
+        if (!document.getElementById('startStability').textContent.includes('检查连接稳定性') ||
+            !document.getElementById('stabilityResult').textContent.includes('未完成稳定性验证'))
+          throw new Error('Chinese stability UI did not localize');
+        window.localization.applyLanguage('en');
         state.backupStarted = null;
         page('board');
         return { pages, modelCount: models.options.length, freshRestore: firstRestore !== state.restoreJob, title: document.getElementById('pageTitle').textContent,
@@ -263,6 +294,12 @@ function createWindow() {
 app.whenReady().then(() => {
   createWindow();
   app.on('activate', () => { if (BrowserWindow.getAllWindows().length === 0) createWindow(); });
+});
+app.on('before-quit', () => {
+  if (activeStability) {
+    try { fs.writeFileSync(activeStability.stopFile, 'stop\n', { encoding: 'utf8', mode: 0o600 }); }
+    catch (error) { log(`Connection stability close signal: ${error.message}`); }
+  }
 });
 app.on('window-all-closed', () => { if (process.platform !== 'darwin') app.quit(); });
 
@@ -383,6 +420,14 @@ ipcMain.handle('confirm', async (_event, title, detail, language) => {
   return response.response === 1;
 });
 
+ipcMain.handle('stop-stability', async () => {
+  if (!activeStability) return { requested: false };
+  // Signal the runner; do not terminate a bridge upload midway.
+  fs.writeFileSync(activeStability.stopFile, 'stop\n', { encoding: 'utf8', mode: 0o600 });
+  log('connection_stability: Stop requested; waiting for the current probe or RAM entry to finish');
+  return { requested: true };
+});
+
 ipcMain.handle('worker', async (event, request) => {
   if (workerBusy) throw new Error('Another camera task is still running');
   if (!request || typeof request !== 'object' || typeof request.action !== 'string') {
@@ -391,6 +436,13 @@ ipcMain.handle('worker', async (event, request) => {
   const { executable, args } = workerCommand();
   workerBusy = true;
   try {
+    if (request.action === 'connection_stability') {
+      const folder = path.join(userRoot(), 'StabilityChecks');
+      fs.mkdirSync(folder, { recursive: true });
+      const id = randomUUID().replace(/-/g, '');
+      activeStability = { stopFile: path.join(folder, `${id}.stop`) };
+      request = { ...request, stop_file: activeStability.stopFile };
+    }
     log(`Started ${request.action}`);
     return await new Promise((resolve, reject) => {
       const child = spawn(executable, args, {
@@ -412,10 +464,10 @@ ipcMain.handle('worker', async (event, request) => {
           let message;
           try { message = JSON.parse(line); } catch { continue; }
           if (message.type === 'progress') {
-            event.sender.send('worker-progress', message.event);
+            if (!event.sender.isDestroyed()) event.sender.send('worker-progress', message.event);
             log(`${message.event?.stage || 'progress'}: ${message.event?.message || ''}`);
-            if (message.event?.stage?.startsWith('windows_')) {
-              log(`Windows I/O diagnostics: ${JSON.stringify(message.event)}`);
+            if (message.event?.stage?.startsWith('windows_') || message.event?.stage === 'connection_stability') {
+              log(`${message.event?.stage === 'connection_stability' ? 'Connection stability diagnostics' : 'Windows I/O diagnostics'}: ${JSON.stringify(message.event)}`);
             }
           } else if (message.type === 'result') finalResult = message.result;
           else if (message.type === 'error') finalError = message;
@@ -440,7 +492,15 @@ ipcMain.handle('worker', async (event, request) => {
       });
       child.stdin.end(JSON.stringify(request) + '\n');
     });
-  } finally { workerBusy = false; }
+  } finally {
+    if (request.action === 'connection_stability' && activeStability) {
+      try { fs.unlinkSync(activeStability.stopFile); } catch (error) {
+        if (error.code !== 'ENOENT') log(`Connection stability stop cleanup: ${error.message}`);
+      }
+      activeStability = null;
+    }
+    workerBusy = false;
+  }
 });
 
 ipcMain.handle('export-logs', async (_event, taskDirs = []) => {
@@ -450,6 +510,17 @@ ipcMain.handle('export-logs', async (_event, taskDirs = []) => {
   fs.mkdirSync(output);
   const ownLog = path.join(userRoot(), 'native-session.log');
   if (fs.existsSync(ownLog)) fs.copyFileSync(ownLog, path.join(output, 'native-session.log'));
+  const stabilityFolder = path.join(userRoot(), 'StabilityChecks');
+  if (fs.existsSync(stabilityFolder)) {
+    const reports = fs.readdirSync(stabilityFolder).filter(name => /^[a-f0-9]{32}\.json$/.test(name))
+      .map(name => ({ name, file: path.join(stabilityFolder, name) }))
+      .filter(row => fs.lstatSync(row.file).isFile() && fs.statSync(row.file).size <= 2 * 1024 * 1024)
+      .sort((a, b) => fs.statSync(b.file).mtimeMs - fs.statSync(a.file).mtimeMs).slice(0, 5);
+    if (reports.length) {
+      const folder = path.join(output, 'connection-stability'); fs.mkdirSync(folder);
+      for (const row of reports) fs.copyFileSync(row.file, path.join(folder, row.name));
+    }
+  }
   const smallReceipts = ['task.json', 'manifest.json', 'journal.json', 'result.json',
     'capture-receipt.json', 'verified.json', 'stock-composite-plan.json',
     'camera-update-complete.json', 'camera-update-failed.json', 'restore-start.json',

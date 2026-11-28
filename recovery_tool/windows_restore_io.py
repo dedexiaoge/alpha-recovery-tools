@@ -188,6 +188,24 @@ class WindowsRestoreBackend(Backend):
         finally:
             durable_file.windows_io_observer = previous
 
+    def connection_stability(self, stop_file, progress=None, *, camera_model="ILCE-7M4"):
+        """Use only the main-process allocated diagnostic receipt/stop ID."""
+        import re
+        from . import task_worker
+        from .connection_stability import run
+        folder = task_worker.APP_ROOT / "StabilityChecks"
+        stop = Path(stop_file)
+        if (folder.is_symlink() or stop.is_symlink() or not stop.is_absolute() or
+                stop.parent.resolve() != folder.resolve() or
+                re.fullmatch(r"[0-9a-f]{32}\.stop", stop.name) is None):
+            raise ValueError("Invalid stability stop-file path")
+        receipt = stop.with_suffix(".json")
+        if receipt.is_symlink() or receipt.exists():
+            raise FileExistsError(f"New stability check ID required: {receipt}")
+        folder.mkdir(parents=True, exist_ok=True)
+        return run(self, receipt, stop_requested=stop.exists, progress=progress,
+                   camera_model=camera_model)
+
     def _preflight(self, target: Path, job: Path, progress):
         estimate = restore_space_estimate(target, job)
         disk = disk_evidence(job)

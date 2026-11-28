@@ -1,6 +1,8 @@
 """A JSONL worker used only by the Electron UI smoke on non-Windows hosts."""
 import json
 import sys
+import time
+from pathlib import Path
 
 request = json.loads(sys.stdin.readline())
 action = request.get("action")
@@ -9,7 +11,22 @@ prior = request.get("prior_snapshot", "")
 print(json.dumps({"type": "progress", "event": {"stage": action, "message": "fake worker"}}), flush=True)
 mismatch = {"status": "INCOMPLETE", "summary": "Saved eMMC content changed",
             "backup_anchor_mismatch": {"region": "nflasha"}}
-if action == "prepare":
+if action == "connection_stability":
+    cancelled = False
+    for sample in range(1, 9):
+        time.sleep(0.1)
+        cancelled = Path(request["stop_file"]).exists()
+        fields = {"elapsed_seconds": sample * 300 / 8, "duration_seconds": 300,
+                  "samples_count": sample, "usb1_failures": 0, "data_failures": 0,
+                  "expected_rebuilds": 1 if sample >= 7 else 0,
+                  "last_control": {"status": "READY"}, "last_data": {"status": "READY"}}
+        print(json.dumps({"type": "progress", "event": {"stage": "connection_stability",
+            "phase": "session_rebuild" if sample == 7 else "sampling", **fields}}), flush=True)
+        if cancelled:
+            break
+    result = {"status": "CANCELLED" if cancelled else "VERIFIED", **fields,
+              "next_action": "RAM mode was left active; choose a camera operation."}
+elif action == "prepare":
     if request.get("kind") == "stock_sd_recovery":
         if request.get("inputs", {}).get("camera_model") != "ILCE-7RM5":
             raise ValueError("R5 smoke requires the selected R5 model in stock task inputs")

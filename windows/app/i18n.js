@@ -1,6 +1,36 @@
 // The source copy is Chinese; every user-facing source phrase has an English rendering.
 // Runtime values (paths, model names, receipt statuses and worker logs) remain unchanged.
 const english = {
+  '连接稳定性测试': 'Connection stability test',
+  '检查连接稳定性': 'Check connection stability',
+  '测试持续 5 分钟，每 5 秒检查 RP2040 和 DATA 连接。会进入临时 RAM 恢复模式，不执行备份或 eMMC／NOR 写入。': 'Runs for 5 minutes, checking RP2040 and DATA every 5 seconds. Enters temporary RAM recovery mode without backups or eMMC/NOR writes.',
+  '停止测试': 'Stop test',
+  '正在停止测试，等待当前检查结束…': 'Stopping after the current check…',
+  '正在建立临时 RAM 恢复连接…': 'Establishing the temporary RAM recovery connection…',
+  '正在检查 RP2040 和 DATA 连接…': 'Checking RP2040 and DATA connections…',
+  '正在重建正常到期的 Fastboot 会话…': 'Rebuilding the Fastboot session after its expected expiry…',
+  '正在重连并检查连接状态…': 'Reconnecting and checking connection state…',
+  '连接稳定性测试已完成，未发现异常。': 'Connection stability test completed with no anomalies.',
+  '连接稳定性测试未通过，请查看异常计数和日志。': 'Connection stability test did not pass. Review the anomaly counts and logs.',
+  '测试已停止，未完成稳定性验证。': 'Test stopped. Stability verification was not completed.',
+  '测试未完成，请查看日志中的具体原因。': 'Test incomplete. See the logs for the cause.',
+  '连接稳定性测试运行中': 'Connection stability test running',
+  '连接稳定性测试已结束': 'Connection stability test ended',
+  '已用时间 ': 'Elapsed ',
+  '检查次数：': 'Checks: ',
+  'RP2040 异常：': 'RP2040 anomalies: ',
+  'DATA 异常：': 'DATA anomalies: ',
+  '正常 Fastboot 重建：': 'Expected Fastboot rebuilds: ',
+  '最近检查：': 'Latest check: ',
+  'RP2040：正常': 'RP2040: Healthy',
+  'RP2040：异常': 'RP2040: Anomaly',
+  'RP2040：尚未检查': 'RP2040: Not checked yet',
+  'DATA：正常': 'DATA: Healthy',
+  'DATA：异常': 'DATA: Anomaly',
+  'DATA：尚未检查': 'DATA: Not checked yet',
+  '原因：': 'Cause: ',
+  '相机将保持在临时 RAM 恢复模式，可继续备份或恢复。': 'The camera remains in temporary RAM recovery mode, ready for backup or restore.',
+
   'A7R V 引导恢复': 'A7R V guided recovery',
   '无法进入菜单时，A7R V 可使用 Multi 转接头启动恢复。': 'If the camera cannot open menus, A7R V can start recovery through the Multi adapter.',
   '我确认相机是 A7R V（ILCE-7RM5）': 'I confirm this is an A7R V (ILCE-7RM5)',
@@ -559,6 +589,10 @@ Object.assign(english, {
 
 // Operator-facing messages from the worker. Keep the activity log and receipts verbatim.
 const chineseWorker = {
+  'Connection check stopped at a safe boundary; RAM mode was not exited.': '测试已安全停止，未主动退出临时 RAM 恢复模式。',
+  'RAM mode was left active; choose a camera operation.': '相机保持在临时 RAM 恢复模式，可继续备份或恢复。',
+  'Check the recorded USB1/DATA failures and camera connections before another operation.': '请根据日志中的 USB1／DATA 异常检查相机连接，再继续其他操作。',
+
   'Disconnect USB, hold BOOT while reconnecting, then release BOOT and check again':
     '请断开 RP2040（USB 1）与电脑的连接，按住 RP2040 上的 BOOT 键，再将 USB 1 接回电脑。接好后松开 BOOT 键，然后点击“检查转接头”。',
   'RP2040 runtime port did not answer known bridge PING': '检测到 RP2040，尚未验证配套程序。请进入 BOOTSEL 模式后安装。',
@@ -616,7 +650,7 @@ const chineseWorker = {
   'Task complete': '任务已完成。'
 };
 
-const dynamicIds = new Set(['adapterRecoveryTitle', 'adapterRecoveryDescription', 'stockModelLabel', 'fastbootDriverStatus', 'pageTitle', 'statusText', 'boardResult', 'connectionResult', 'sdResult',
+const dynamicIds = new Set(['stabilityTimer', 'stabilityCounts', 'stabilityLast', 'stabilityPhase', 'stabilityResult', 'adapterRecoveryTitle', 'adapterRecoveryDescription', 'stockModelLabel', 'fastbootDriverStatus', 'pageTitle', 'statusText', 'boardResult', 'connectionResult', 'sdResult',
   'stockResult', 'backupResult', 'backupRecoveryResult', 'restoreResult', 'datPath', 'cardPath', 'backupPath',
   'restorePath', 'fastbootRemovalResult', 'restoreStageText', 'restoreBytes', 'logText', 'platformNotice', 'backupTimer', 'restoreTimer', 'norTimer', 'restoreFragments', 'stockTimer', 'officialText', 'targetDAT', 'sdCopyProof', 'stockAdapterState', 'recentBackup']);
 const staticNodes = [];
