@@ -455,13 +455,16 @@ class BackendContract(unittest.TestCase):
         seen = []
         def reconstruct(live, dat):
             seen.append((live, dat))
-            return b"O" * 512, {"source": "bundled", "dat_sha256": None}
+            return b"O" * 512, {"source": "bundled", "dat_sha256": None, "camera_model": "ILCE-7M4",
+                                      "old_initrd_sha256": "fixture-custom-initrd",
+                                      "target_initrd_sha256": "fixture-stock-initrd",
+                                      "initrd_replaced": True, "checksum_repaired": True}
         source_module.reconstruct = reconstruct
         with patch.dict(sys.modules, {source_module.__name__: source_module}), \
              patch("recovery_tool.task_backend.verify_stock_sdm2"), \
              patch("recovery_tool.task_backend.UPDATER_SIZE", 512), \
              patch("recovery_tool.task_backend.OEM_SHA256", "different-oem"), \
-             patch("recovery_tool.task_backend.inspect_sd_environment", side_effect=[StockRecoveryError("UPDATER_PROFILE", "custom fixture"), {"stock": True}]), \
+             patch("recovery_tool.task_backend.inspect_sd_environment", side_effect=[StockRecoveryError("UPDATER_PROFILE", "custom fixture"), {"stock": True, "camera_model": "ILCE-7M4", "initrd_sha256": "fixture-stock-initrd"}]), \
              patch("recovery_tool.task_backend.validate_settings", return_value={}), \
              patch("recovery_tool.task_backend.tx.reconcile", return_value={"status": "READY"}):
             result = backend._stock_updater_stage(job, json.loads((job / "task.json").read_text()),
@@ -869,7 +872,7 @@ class BackendContract(unittest.TestCase):
                 tx.prepare(stage, kind="updater_restore",
                            regions=[{"name": "nflasha1", "original": self.root / "updater-live.bin",
                                      "target": target_updater}], identity=[], input_files=[dat],
-                           metadata={"settings_profile": "captured-live-6.02-or-6.04",
+                           metadata={"settings_profile": "captured-live-settings",
                                      "settings_baseline": str(baseline)})
             return {"status": "READY"}
 
@@ -889,7 +892,7 @@ class BackendContract(unittest.TestCase):
 
         with patch("recovery_tool.task_backend.verify_stock_sdm2"), \
              patch("recovery_tool.task_backend.build_stock_trigger", candidate), \
-             patch("recovery_tool.task_backend.inspect_sd_environment", return_value={"stock": True}), \
+             patch("recovery_tool.task_backend.inspect_sd_environment", return_value={"stock": True, "camera_model": "ILCE-7M4", "initrd_sha256": "fixture-stock-initrd"}), \
              patch("recovery_tool.task_backend.UPDATER_SIZE", 512), \
              patch.object(Backend, "_stock_updater_stage", updater_stage), \
              patch.object(Backend, "_transport", return_value=FakeTransport()):
@@ -1080,7 +1083,7 @@ class BackendContract(unittest.TestCase):
         with patch.dict("recovery_tool.task_backend.STOCK_CATALOG", {"packages": {tx.digest(dat): {"version": "6.02", "bytes": len(dat.read_bytes())}}}), \
              patch("recovery_tool.task_backend.verify_stock_sdm2"), \
              patch("recovery_tool.task_backend.build_stock_trigger", candidate), \
-             patch("recovery_tool.task_backend.inspect_sd_environment", return_value={"stock": True}), \
+             patch("recovery_tool.task_backend.inspect_sd_environment", return_value={"stock": True, "camera_model": "ILCE-7M4", "initrd_sha256": "fixture-stock-initrd"}), \
              patch("recovery_tool.task_backend.UPDATER_SIZE", 512), \
              patch("recovery_tool.task_backend.OEM_SHA256", hashlib.sha256(b"U" * 512).hexdigest()), \
              patch("recovery_tool.task_backend.tx.reconcile", return_value={"status": "READY"}), \
@@ -1204,22 +1207,25 @@ class BackendContract(unittest.TestCase):
                                         "nflasha2": b"S" * 1024}[name])
         source_module = ModuleType("recovery_tool.stock_updater_source")
         source_module.reconstruct = lambda live, selected: (
-            b"O" * 512, {"profile": "stock-components", "preserved_live_bytes": True})
+            b"O" * 512, {"profile": "stock-components", "preserved_live_bytes": True,
+                          "camera_model": "ILCE-7M4", "old_initrd_sha256": "fixture-custom-initrd",
+                          "target_initrd_sha256": "fixture-stock-initrd",
+                          "initrd_replaced": True, "checksum_repaired": True})
         with patch.dict(sys.modules, {source_module.__name__: source_module}), \
              patch.dict("recovery_tool.task_backend.STOCK_CATALOG", {"packages": {tx.digest(dat): {"version": "6.02", "bytes": len(dat.read_bytes())}}}), \
              patch("recovery_tool.task_backend.UPDATER_SIZE", 512), \
              patch("recovery_tool.task_backend.OEM_SHA256", "different-reviewed-oem"), \
              patch("recovery_tool.task_backend.verify_stock_sdm2"), \
-             patch("recovery_tool.task_backend.inspect_sd_environment", side_effect=[StockRecoveryError("UPDATER_PROFILE", "custom fixture"), {"stock": True}]), \
+             patch("recovery_tool.task_backend.inspect_sd_environment", side_effect=[StockRecoveryError("UPDATER_PROFILE", "custom fixture"), {"stock": True, "camera_model": "ILCE-7M4", "initrd_sha256": "fixture-stock-initrd"}]), \
              patch("recovery_tool.task_backend.validate_settings", return_value={}) as validated, \
              patch("recovery_tool.task_backend.tx.reconcile", return_value={"status": "READY"}), \
              patch.object(Backend, "_transport", return_value=FakeTransport()):
             result = Backend().reconcile(job)
         self.assertEqual(result["status"], "READY")
         self.assertEqual(json.loads((job / "updater-stage/manifest.json").read_text())
-                         ["metadata"]["settings_profile"], "captured-live-6.02-or-6.04")
+                         ["metadata"]["settings_profile"], "captured-live-settings")
         self.assertEqual((job / "updater-probe/attempt-001/settings.bin").read_bytes(), b"S" * 1024)
-        self.assertEqual(validated.call_args.kwargs["expected_versions"], ("6.02", "6.04"))
+        self.assertIsNone(validated.call_args.kwargs["expected_versions"])
         self.assertFalse((job / "manifest.json").exists())
 
     def test_no_history_unknown_updater_stops_read_only(self):

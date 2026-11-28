@@ -902,9 +902,9 @@ class Backend:
     def _stock_updater_validator(self, task: dict, stage: Path):
         manifest = json.loads((stage / "manifest.json").read_text())
         profile = manifest["metadata"].get("settings_profile")
-        if profile in ("captured-live-6.02-or-6.04", "captured-live-ILCE-7RM5"):
+        if profile == "captured-live-settings":
             baseline = _path(manifest["metadata"]["settings_baseline"])
-            expected_versions = None if profile == "captured-live-ILCE-7RM5" else ("6.02", "6.04")
+            expected_versions = None
         else:
             _, baseline = _validated_stock_sources(task["inputs"])
             expected_versions = ("6.04",)
@@ -970,10 +970,12 @@ class Backend:
         live_hash = tx.digest(updater)
         try:
             environment = inspect_sd_environment(updater.read_bytes(), STOCK_PROFILE, **self._stock_model_options(task))
-        except StockRecoveryError:
+        except StockRecoveryError as exc:
             environment = None
+            emit(progress, "stock_environment_check",
+                 f"Stock initrd/checksum inspection failed; model={task['inputs'].get('camera_model', 'ILCE-7M4')}; cause={exc}")
         if environment is not None:
-            emit(progress, "stock", "Complete official Sony stock boot profile already present; updater unchanged",
+            emit(progress, "stock", f"Known stock initrd and checksums verified; model={environment['camera_model']}; initrd_sha256={environment['initrd_sha256']}; updater unchanged",
                  updater_environment=environment)
             return None
         source, baseline = _validated_stock_sources(task["inputs"])
@@ -1002,6 +1004,10 @@ class Backend:
                                f"Live updater cannot be reconstructed under reviewed profile: {exc}",
                                "Live updater is outside the reviewed recovery profile; keep the read-only evidence and stop",
                                plan_digest=task["plan_digest"])
+            emit(progress, "stock_initrd_repair",
+                 f"model={proof['camera_model']}; old_initrd_sha256={proof['old_initrd_sha256']}; "
+                 f"target_initrd_sha256={proof['target_initrd_sha256']}; "
+                 f"initrd_replaced={proof['initrd_replaced']}; checksum_repaired={proof['checksum_repaired']}")
             try:
                 if len(target_bytes) != UPDATER_SIZE:
                     raise ValueError(f"nflasha1 size mismatch: expected={UPDATER_SIZE} actual={len(target_bytes)}")
@@ -1012,21 +1018,20 @@ class Backend:
                                "Reconstructed updater failed stock verification; keep the read-only evidence and stop",
                                plan_digest=task["plan_digest"])
             if target_bytes == updater.read_bytes():
-                emit(progress, "stock", "Complete official Sony stock boot profile already present; updater unchanged")
+                emit(progress, "stock", "Known stock initrd and checksums verified; updater unchanged")
                 return None
             target = attempt_dir / "updater.target.bin"
             target.write_bytes(target_bytes)
             target.chmod(0o600)
-            profile = ("captured-live-ILCE-7RM5" if self._stock_model_options(task)
-                       else "captured-live-6.02-or-6.04")
+            profile = "captured-live-settings"
         settings_path = attempt_dir / "settings.bin"
         transport.read_region("nflasha2", settings_path)
         settings_bytes = settings_path.read_bytes()
-        if profile in ("captured-live-6.02-or-6.04", "captured-live-ILCE-7RM5"):
+        if profile == "captured-live-settings":
             baseline = settings_path
             validate_settings(settings_bytes, settings_bytes,
                               expected_sha=tx.digest(settings_path),
-                              expected_versions=None if profile == "captured-live-ILCE-7RM5" else ("6.02", "6.04"))
+                              expected_versions=None)
         else:
             validate_settings(baseline.read_bytes(), settings_bytes)
         tx.prepare(stage, kind="updater_restore",

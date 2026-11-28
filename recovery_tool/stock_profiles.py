@@ -1,4 +1,4 @@
-"""Exact, complete Sony SD boot environments; no hardware or external disk I/O."""
+"""Model-specific stock SD initrd admission; no hardware or external disk I/O."""
 from __future__ import annotations
 import hashlib
 from pathlib import Path
@@ -31,36 +31,45 @@ def inspect_package(path, *, camera_model="ILCE-7M4"):
     return {'sha256': digest, **package}
 
 
-def inspect_environment(image, catalogue=CATALOG, *, camera_model="ILCE-7M4"):
-    """Match one whole tuple; never admit individual files from different releases."""
+R5_STOCK_INITRD_SHA256 = "d08fd6f7606aef23f31f244fbda3cb335c55172d2b8d7ef84746e77139694528"
+R5_STOCK_INITRD_SIZE = 9_097_216
+
+
+def initrd_profiles(catalogue=None, *, camera_model="ILCE-7M4"):
+    """Known stock initrds for the selected model; kernels are retained live."""
+    require(camera_model in ("ILCE-7M4", "ILCE-7RM5"), "UPDATER_PROFILE", "Unsupported SD recovery model")
+    if camera_model == "ILCE-7RM5":
+        return {"known-stock-initrd-ILCE-7RM5": {
+            "versions": ["4.00"], "initrd": {"sha256": R5_STOCK_INITRD_SHA256,
+                                              "size": R5_STOCK_INITRD_SIZE}}}
+    catalogue = CATALOG if catalogue is None else catalogue
+    return {key: {"versions": value["versions"], "initrd": value["files"]["boot/initrd.img"]}
+            for key, value in catalogue["profiles"].items()}
+
+
+def inspect_environment(image, catalogue=None, *, camera_model="ILCE-7M4"):
+    """Admit model-specific stock initrd content with live kernel/initrd checksums."""
     fs = Fat(image)
     files = {name: fs.read(name) for name in BOOT_FILES}
-    hashes = {name: {'sha256': hashlib.sha256(data).hexdigest(), 'size': len(data)}
+    hashes = {name: {"sha256": hashlib.sha256(data).hexdigest(), "size": len(data)}
               for name, data in files.items()}
-    matches = [(key, value) for key, value in catalogue['profiles'].items() if value['files'] == hashes]
-    require(len(matches) == 1 or camera_model == "ILCE-7RM5", 'UPDATER_PROFILE',
-            'Current SD updater does not match a complete verified Sony boot profile')
-    if camera_model == "ILCE-7RM5" and not matches:
-        from .stock_updater_source import ERLLA_INITRD_SHA256
-        require(hashes["boot/initrd.img"]["sha256"] != ERLLA_INITRD_SHA256,
-                "UPDATER_PROFILE", "Known Erlla updater requires Sony initrd reconstruction")
-    profile_id, profile = (matches[0] if matches else
-                           ("checksum-verified-live-ILCE-7RM5", {"versions": []}))
-    lines = files['p1chksum'].splitlines()
-    for name in ('boot/vmlinux.bin', 'boot/initrd.img'):
-        expected = hashlib.md5(files[name]).hexdigest().encode() + b'  ./' + name.encode()
-        require(lines.count(expected) == 1, 'UPDATER_CHECKSUM',
-                f'Stock MD5 does not match {name}')
-    return {'profile_id': profile_id, 'camera_model': camera_model, 'official_versions': list(profile['versions']),
-            'boot_files': hashes, 'initrd_sha256': hashes['boot/initrd.img']['sha256'],
-            'updater_environment_known': True,
-            'SD_firmware_validation': 'performed by original camera updater',
-            'host_read_SD_card': False,
-            'target_update_success_guaranteed': False}
+    matches = [(key, value) for key, value in initrd_profiles(catalogue, camera_model=camera_model).items()
+               if value["initrd"] == hashes["boot/initrd.img"]]
+    require(bool(matches), "UPDATER_PROFILE",
+            f"Unknown stock initrd for {camera_model}: sha256={hashes['boot/initrd.img']['sha256']}")
+    expected_checksums = b"".join(
+        hashlib.md5(files[name]).hexdigest().encode() + b"  ./" + name.encode() + b"\n"
+        for name in ("boot/vmlinux.bin", "boot/initrd.img"))
+    require(files["p1chksum"] == expected_checksums, "UPDATER_CHECKSUM",
+            "Stock MD5 checksum file differs from canonical live kernel/initrd records")
+    return {"profile_id": matches[0][0], "camera_model": camera_model,
+            "official_versions": sorted({version for _, value in matches for version in value["versions"]}),
+            "boot_files": hashes, "initrd_sha256": hashes["boot/initrd.img"]["sha256"],
+            "updater_environment_known": True,
+            "SD_firmware_validation": "performed by original camera updater",
+            "host_read_SD_card": False, "target_update_success_guaranteed": False}
 
 
-def is_official_initrd(data):
-    """A recognized official initrd belongs only to its complete boot tuple."""
-    digest = hashlib.sha256(data).hexdigest()
-    return any(
-        p['files']['boot/initrd.img']['sha256'] == digest for p in CATALOG['profiles'].values())
+def is_official_initrd(data, *, camera_model="ILCE-7M4"):
+    actual = {"sha256": hashlib.sha256(data).hexdigest(), "size": len(data)}
+    return any(profile["initrd"] == actual for profile in initrd_profiles(camera_model=camera_model).values())
