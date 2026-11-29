@@ -309,6 +309,61 @@ class ProfilesTest(unittest.TestCase):
             self.assertTrue(any(e.get('stage') == 'stock_initrd_repair' and 'checksum_repaired=True' in e['message'] for e in events))
             self.assertEqual(live['nflasha2'], settings)
 
+    def test_pending_sd_zero_gate_modified_initrd_writes_only_p1_and_reboots_once(self):
+        updater, files=boot_fixture(b'stock')
+        broken=Fat(updater)
+        broken.replace('boot/initrd.img',b'modified')
+        broken.replace('p1chksum', b''.join(hashlib.md5(value).hexdigest().encode()+b'  ./'+name.encode()+b'\n'
+            for name,value in (('boot/vmlinux.bin',files['boot/vmlinux.bin']),('boot/initrd.img',b'modified'))))
+        settings=settings_fixture(b'\0\0')
+        with patch.object(stock_sd,'SETTINGS_SIZE',len(settings)):
+            settings,_=stock_sd.make_trigger(settings)
+        live={'nflasha':b'M'*512,'nflasha1':broken.bytes(),'nflasha2':settings}
+        writes,reboots=[],[]
+        class Transport:
+            def __enter__(self): return self
+            def __exit__(self,*_): pass
+            def close(self): pass
+            def region_size(self,name): return len(live[name])
+            def read_region(self,name,output,*,offset=0,length=None,**_):
+                Path(output).write_bytes(live[name][offset:offset+length if length else None])
+            def _send(self,command): reboots.append(command)
+            def _reply(self): return b'OKAY',b''
+        def flash(transport,name,sparse,sectors,**_):
+            writes.append(name)
+            live[name]=replay(live[name],[Fragment(0,sectors,sparse)])
+        with tempfile.TemporaryDirectory() as folder, \
+             patch.dict(stock_profiles.CATALOG,{'profiles':{'stock':profile(files,['3.00'])}}), \
+             patch('recovery_tool.updater_restore.SETTINGS_SIZE',len(settings)), \
+             patch.object(stock_sd,'SETTINGS_SIZE',len(settings)), \
+             patch.object(stock_trigger,'SETTINGS_SIZE',len(settings)), \
+             patch('recovery_tool.task_backend.verify_stock_sdm2'), \
+             patch.object(tx,'_write_response',side_effect=flash):
+            root=Path(folder)
+            asset=root/'initrd.img';asset.write_bytes(files['boot/initrd.img'])
+            backend=Backend(transport_factory=Transport)
+            backend.prepare('stock_sd_recovery',{'sd_ready':True},root/'job')
+            with patch.object(stock_updater_source,'ASSET_DIR',root), \
+                 patch.dict(stock_updater_source.INITRD_ASSETS,{'ILCE-7M4':
+                    ('initrd.img',len(files['boot/initrd.img']),hashlib.sha256(files['boot/initrd.img']).hexdigest())}):
+                plan=backend.stock_plan(root/'job')
+            self.assertEqual(plan['status'],'READY',plan)
+            self.assertEqual(writes,[])
+            self.assertEqual(reboots,[])
+            self.assertEqual(live['nflasha2'],settings)
+            main=json.loads((root/'job/manifest.json').read_text())
+            self.assertEqual(main['regions'][0]['scope'],[])
+            result=backend.stock_run(root/'job',confirmed_plan_digest=plan['plan_digest'])
+            self.assertTrue(result['stock_reboot_acknowledged'],result)
+            self.assertTrue(writes)
+            self.assertEqual(set(writes),{'nflasha1'})
+            self.assertEqual(live['nflasha2'],settings)
+            self.assertEqual(Fat(live['nflasha1']).read('boot/initrd.img'),files['boot/initrd.img'])
+            self.assertEqual(Fat(live['nflasha1']).read('boot/vmlinux.bin'),files['boot/vmlinux.bin'])
+            self.assertEqual(reboots,['reboot'])
+            backend.stock_run(root/'job')
+            self.assertEqual(reboots,['reboot'])
+
     def test_receipt_only_target_and_receipt_pin_survive_planning(self):
         updater, files = boot_fixture(b'older')
         settings = settings_fixture()

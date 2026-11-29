@@ -901,15 +901,9 @@ class Backend:
 
     def _stock_updater_validator(self, task: dict, stage: Path):
         manifest = json.loads((stage / "manifest.json").read_text())
-        profile = manifest["metadata"].get("settings_profile")
-        if profile == "captured-live-settings":
-            baseline = _path(manifest["metadata"]["settings_baseline"])
-            expected_versions = None
-        else:
-            _, baseline = _validated_stock_sources(task["inputs"])
-            expected_versions = ("6.04",)
+        baseline = _path(manifest["metadata"]["settings_baseline"])
         if baseline is None:
-            raise ValueError("pinned settings baseline is required for Erlla recovery")
+            raise ValueError("pinned current settings baseline is required for SD initrd repair")
         baseline_bytes = baseline.read_bytes()
         baseline_sha = tx.digest(baseline)
 
@@ -918,7 +912,7 @@ class Backend:
             transport.read_region("nflasha2", path)
             validate_settings(baseline_bytes, path.read_bytes(),
                               expected_sha=baseline_sha,
-                              expected_versions=expected_versions)
+                              expected_versions=None, allow_pending_update=True)
 
         return check
 
@@ -936,7 +930,7 @@ class Backend:
             sectors = sum(end - start for start, end in manifest["regions"][0]["scope"])
             target_hash = manifest["regions"][0]["target_sha256"]
             return _result(job_dir, plan["status"],
-                           f"Erlla→OEM updater: target SHA-256 {target_hash}; "
+                           f"SD updater initrd repair: target SHA-256 {target_hash}; "
                            f"{sectors} changed sectors; no reboot in this stage",
                            "Apply pending updater sectors before stock trigger",
                            confirmation=plan["status"] == "READY",
@@ -1027,19 +1021,18 @@ class Backend:
         settings_path = attempt_dir / "settings.bin"
         transport.read_region("nflasha2", settings_path)
         settings_bytes = settings_path.read_bytes()
-        if profile == "captured-live-settings":
-            baseline = settings_path
-            validate_settings(settings_bytes, settings_bytes,
-                              expected_sha=tx.digest(settings_path),
-                              expected_versions=None)
-        else:
-            validate_settings(baseline.read_bytes(), settings_bytes)
+        # SD entry selection is the authority for the eventual MODE/MODE5
+        # target. During the preceding P1-only repair keep current P2 verbatim.
+        baseline = settings_path
+        profile = "captured-live-settings"
+        validate_settings(settings_bytes, settings_bytes, expected_sha=tx.digest(settings_path),
+                          expected_versions=None, allow_pending_update=True)
         tx.prepare(stage, kind="updater_restore",
                    regions=[{"name": "nflasha1", "original": updater, "target": target}],
                    identity=[{"region": "nflasha", "bytes": 512,
                               "sha256": tx.digest(sector0)}],
                    input_files=[baseline] + ([_path(task["inputs"]["dat"])] if task["inputs"].get("dat") else []),
-                   metadata={"parent": str(job_dir), "stage": "erlla-to-oem",
+                   metadata={"parent": str(job_dir), "stage": "sd-initrd-repair",
                              "settings_profile": profile,
                              "settings_baseline": str(baseline), "source_proof": proof})
         plan = tx.reconcile(stage, transport=transport,
@@ -1049,7 +1042,7 @@ class Backend:
         sectors = sum(end - start for start, end in manifest["regions"][0]["scope"])
         target_hash = manifest["regions"][0]["target_sha256"]
         return _result(job_dir, plan["status"],
-                       f"Erlla→OEM updater: target SHA-256 {target_hash}; "
+                       f"SD updater initrd repair: target SHA-256 {target_hash}; "
                        f"{sectors} changed sectors; no reboot in this stage",
                        "Apply updater stage; stock trigger follows verified readback",
                        confirmation=plan["status"] == "READY",

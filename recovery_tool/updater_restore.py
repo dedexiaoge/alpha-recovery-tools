@@ -216,7 +216,8 @@ def _settings_files(fs: Fat) -> dict[str, bytes]:
 
 def validate_settings(baseline: bytes, live: bytes, *,
                       expected_sha: str | None = None,
-                      expected_versions: tuple[str, ...] | None = ("6.04",)) -> dict:
+                      expected_versions: tuple[str, ...] | None = ("6.04",),
+                      allow_pending_update: bool = False) -> dict:
     """Accept only mutable Backup.bin/.bak data, never updater flags or FAT changes."""
     expected_sha = SETTINGS_SHA256 if expected_sha is None else expected_sha
     if len(baseline) != SETTINGS_SIZE or sha256(baseline) != expected_sha:
@@ -231,12 +232,22 @@ def validate_settings(baseline: bytes, live: bytes, *,
         raise RestoreError("settings file list changed")
     version_raw = new.read("updater/dat4")
     from .stock_sd import decode_version, version_text
-    version = version_text(decode_version(version_raw))
+    from .stock_common import StockRecoveryError
+    if allow_pending_update and expected_versions is None:
+        if len(version_raw) != 2:
+            raise RestoreError("settings DAT4 has an unexpected length")
+        try:
+            version = version_text(decode_version(version_raw))
+        except StockRecoveryError:
+            version = None
+    else:
+        version = version_text(decode_version(version_raw))
     if expected_versions is not None and version not in expected_versions:
         raise RestoreError("settings recorded version is outside reviewed profile")
     updater = new.entries(new.entries()["UPDATER"][1])
-    if any(name in updater for name in ("MODE", "MODE1", "MODE2", "MODE3", "MODE4",
-                                        "MODE5", "MODE6", "MODE7", "UINCOMP")):
+    pending_update = any(name in updater for name in ("MODE", "MODE1", "MODE2", "MODE3", "MODE4",
+                                        "MODE5", "MODE6", "MODE7", "UINCOMP"))
+    if pending_update and not allow_pending_update:
         raise RestoreError("settings contain a pending update mode")
     allowed_paths = {"BACKUP.BIN", "BACKUP.BAK"} & old_files.keys()
     if not allowed_paths:
@@ -257,7 +268,7 @@ def validate_settings(baseline: bytes, live: bytes, *,
     return {"baseline_sha256": expected_sha, "live_sha256": sha256(live),
             "changed_bytes": len(changed), "changed_sectors": len({i // SECTOR for i in changed}),
             "allowed_mutable_files": sorted(allowed_paths), "version": version,
-            "no_update_mode": True}
+            "no_update_mode": not pending_update, "version_raw": version_raw.hex()}
 
 
 def apply(source: Path, expected_current: Path, settings_baseline: Path, evidence_dir: Path,

@@ -476,7 +476,7 @@ class BackendContract(unittest.TestCase):
         self.assertIsNone(manifest["metadata"]["source_proof"]["dat_sha256"])
 
 
-    def test_latest_real_settings_flag_slots_cross_sector_boundary(self):
+    def test_saved_settings_reuses_deleted_flag_slots(self):
         saved = (Path.home() / "Library/Application Support/Camera Recovery/Tasks"
                  / "stock_sd_recovery-2026-11-14T23-42-41Z-A45C4A/stock-inputs/attempt-001")
         files = {"nflasha": saved / "sector0.bin", "nflasha1": saved / "updater.bin",
@@ -499,14 +499,26 @@ class BackendContract(unittest.TestCase):
         backend.prepare("stock_sd_recovery", {"sd_ready": True}, job)
         result = backend.stock_plan(job)
         self.assertEqual(result["status"], "READY")
-        self.assertIn("sectors 133, 134, 197", result["summary"])
+        self.assertIn("sectors 133, 197", result["summary"])
         self.assertFalse((job / "updater-stage/manifest.json").exists())
         plan = json.loads((job / "stock-composite-plan.json").read_text())
-        self.assertEqual(plan["settings_sectors"], [133, 134, 197])
-        self.assertEqual(plan["settings_changed_sectors"], 3)
+        self.assertEqual(plan["settings_sectors"], [133, 197])
+        self.assertEqual(plan["settings_changed_sectors"], 2)
         self.assertEqual(json.loads((job / "manifest.json").read_text())["regions"][0]["scope"],
-                         [[133, 135], [197, 198]])
+                         [[133, 134], [197, 198]])
         self.assertFalse((job / "stock-authorization.json").exists())
+        from recovery_tool.stock_fat import Fat
+        from recovery_tool.stock_sd import all_files, make_trigger
+        region = json.loads((job / "manifest.json").read_text())["regions"][0]
+        original, candidate = files["nflasha2"].read_bytes(), Path(region["target"]).read_bytes()
+        before, after = all_files(Fat(original)), all_files(Fat(candidate))
+        self.assertEqual({name: data for name, data in after.items() if name in before and name != "UPDATER/DAT4"},
+                         {name: data for name, data in before.items() if name != "UPDATER/DAT4"})
+        for name in ("MODE", "MODE5"):
+            offset = Fat(candidate).locate("updater/" + name)[0]
+            self.assertEqual(original[offset], 0xe5)
+            self.assertEqual(offset // 512, 133)
+        self.assertEqual(make_trigger(candidate)[0], candidate)
 
     def test_board_reconcile_runtime_ping_skips_write_confirmation(self):
         job = self.root / "board"
@@ -1099,7 +1111,7 @@ class BackendContract(unittest.TestCase):
         self.assertEqual(json.loads((job / "task.json").read_text())["plan_digest"],
                          tx.digest(job / "manifest.json"))
 
-    def test_erlla_stock_gui_task_advances_updater_then_trigger(self):
+    def test_sd_initrd_repair_advances_updater_then_trigger(self):
         job = self.root / "composite-stock"
         job.mkdir()
         dat, oem, baseline = (self.root / name for name in
@@ -1179,7 +1191,7 @@ class BackendContract(unittest.TestCase):
             checked_again = backend.reconcile(job)
             result = backend.apply(job)
         self.assertEqual(staged["status"], "READY")
-        self.assertIn("Erlla", staged["summary"])
+        self.assertIn("SD updater initrd repair", staged["summary"])
         self.assertEqual(unknown["status"], "UNKNOWN_AFTER_WRITE")
         self.assertEqual(resumed["status"], "READY")
         self.assertEqual(stock_ready["status"], "READY")

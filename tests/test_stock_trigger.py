@@ -64,7 +64,7 @@ class TriggerTests(unittest.TestCase):
                          "validated FAT settings structure and pinned updater environment")
         self.assertEqual(stock_trigger.replay(settings, [fragment]), candidate)
 
-    def test_recorded_400_still_rejects_conflicting_update_mode(self):
+    def test_recorded_400_normalizes_conflicting_update_mode(self):
         settings = bytearray(settings_fixture(b"\x00\x04"))
         settings[4128:4139] = b"MODE1      "
         settings[4139] = 0x20
@@ -73,9 +73,10 @@ class TriggerTests(unittest.TestCase):
              patch.object(stock_sd, "SETTINGS_SIZE", len(settings)), \
              patch.object(stock_trigger, "UPDATER_SIZE", len(updater)), \
              patch.object(stock_trigger, "inspect_sd_environment", return_value={"stock": True}):
-            with self.assertRaisesRegex(Exception, "Another update mode"):
-                stock_trigger.build(bytes(settings), updater,
+            fragment, candidate, report = stock_trigger.build(bytes(settings), updater,
                                     expected_updater_sha256=stock_trigger.sha256(updater))
+        self.assertEqual(report["plan"]["removed_flags"], ["MODE1"])
+        self.assertEqual(stock_trigger.replay(bytes(settings), [fragment]), candidate)
 
     def test_zero_recorded_version_recreates_missing_flags_with_dynamic_scope(self):
         settings = settings_fixture(b"\0\0")
@@ -112,13 +113,13 @@ class TriggerTests(unittest.TestCase):
     def test_zero_version_does_not_override_structural_checks(self):
         settings = bytearray(settings_fixture(b"\0\0"))
         settings[4128:4139] = b"MODE1      "
-        settings[4139] = 0x20
+        settings[4139] = 0x10
         updater = b"reviewed-stock-updater"
         with patch.object(stock_trigger, "SETTINGS_SIZE", len(settings)), \
              patch.object(stock_sd, "SETTINGS_SIZE", len(settings)), \
              patch.object(stock_trigger, "UPDATER_SIZE", len(updater)), \
              patch.object(stock_trigger, "inspect_sd_environment", return_value={"stock": True}):
-            with self.assertRaisesRegex(Exception, "Another update mode"):
+            with self.assertRaisesRegex(Exception, "Directory has no cluster"):
                 stock_trigger.build(bytes(settings), updater,
                                     expected_updater_sha256=stock_trigger.sha256(updater))
 

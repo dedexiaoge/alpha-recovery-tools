@@ -58,77 +58,108 @@ def all_files(fs):
 
 
 def make_trigger(original):
-    """Only DAT4 data and at most two unused 32-byte directory slots may change."""
+    """Normalize the SD target directly, preserving unrelated files and allocation."""
     require(len(original) == SETTINGS_SIZE, 'SETTINGS_SIZE', 'Settings size differs from the verified A7M4 layout')
     fs = Fat(original)
-    current = decode_version(fs.read('updater/dat4'))
-    # DAT4 is a recorded value, not a filesystem or updater layout identifier.
-    # Its BCD syntax was checked above; the admission checks below validate the
-    # actual FAT structure and every byte that the MODE5 trigger may change.
-    root = fs.entries().get('UPDATER')
-    require(root and root[3] & 16, 'UPDATER_DIR', 'The stock UPDATER directory is missing')
-    entries = fs.entries(root[1])
-    conflicting = {'MODE1', 'MODE2', 'MODE3', 'MODE4', 'MODE6', 'MODE7', 'UINCOMP'} & entries.keys()
-    require(not conflicting, 'OTHER_UPDATE_MODE', 'Another update mode is present: ' + ','.join(sorted(conflicting)))
-    missing = []
-    for name in ('MODE', 'MODE5'):
-        if name in entries:
-            entry = entries[name]
-            require(not entry[3] & 16 and entry[1] == 0 and entry[2] == 0,
-                    'BAD_MODE_FLAG', name + ' is not an empty, clusterless flag file')
-        else:
-            missing.append(name)
     before_files = all_files(fs)
     dat4_entry, cluster, size, _ = fs.locate('updater/dat4')
-    require(size == 2, 'DAT4_SIZE', 'DAT4 has an unexpected length')
-    value_offset = fs.offset(cluster)
-    # The SD file stays inside slot 1. Its target version is unknown to the host.
-    # 0.00 permits same-version and downgrade rescue through the native BCD gate.
-    gate = 0
-    fs.replace('updater/dat4', encode_version(gate))
-    allowed = [(value_offset, 2)]
-    created = []
-    if missing:
-        slots = [off for c in fs.chain(root[1])
-                 for off in range(fs.offset(c), fs.offset(c) + fs.cluster_size, 32)]
-        first_zero = next((i for i, off in enumerate(slots) if fs.data[off] == 0), None)
-        require(first_zero is not None and first_zero + len(missing) < len(slots),
-                'NO_DIRECTORY_ROOM', 'UPDATER has insufficient existing empty slots; no filesystem expansion is permitted')
-        use = slots[first_zero:first_zero + len(missing) + 1]
-        require(all(fs.data[off:off + 32] == bytes(32) for off in use),
-                'DIR_TAIL_NOT_EMPTY', 'UPDATER directory tail is not empty as reviewed')
-        for name, off in zip(missing, use):
-            row = bytearray(32)
-            row[:11] = name.encode('ascii').ljust(8, b' ') + b'   '
-            row[11], row[12] = 0x20, 8  # empty archive file, lowercase display
-            row[14:26] = original[dat4_entry + 14:dat4_entry + 26]
-            require(row[20:22] == b'\0\0', 'FAT_HIGH_CLUSTER', 'Unexpected FAT12/16 high-cluster field')
-            fs.data[off:off + 32] = row
-            allowed.append((off, 32))
-            created.append(name)
-    candidate = fs.bytes()
-    after = Fat(candidate)
+    require(size == 2 and cluster >= 2, 'DAT4_SIZE', 'DAT4 has an unexpected length or allocation')
+    raw_version = fs.read('updater/dat4')
+    try:
+        current = version_text(decode_version(raw_version))
+    except StockRecoveryError:
+        current = None  # This field is overwritten, never used as an admission gate.
+    root = fs.entries().get('UPDATER')
+    require(root and root[3] & 16, 'UPDATER_DIR', 'The stock UPDATER directory is missing')
+    slots = [off for c in fs.chain(root[1])
+             for off in range(fs.offset(c), fs.offset(c)+fs.cluster_size, 32)]
+    entries = fs.entries(root[1])
+    allowed = [(fs.offset(cluster), 2)]
+    removed, normalized, created, freed = [], [], [], []
+    # LFN rows are not standalone files. When deleting a flag, retire its
+    # adjacent LFN rows too, so a reused short-name slot cannot inherit them.
+    def discard_lfn(entry):
+        at = slots.index(entry)-1
+        linked=[]
+        while at >= 0:
+            off=slots[at]
+            if fs.data[off] in (0, 0xe5) or fs.data[off+11] != 0x0f: break
+            linked.append(off);at-=1
+        checksum=0
+        for byte in fs.data[entry:entry+11]:
+            checksum=(((checksum & 1)<<7)+(checksum>>1)+byte)&255
+        for index,off in enumerate(linked,1):
+            row=fs.data[off:off+32]
+            require(row[0] == (index|0x40 if index == len(linked) else index) and
+                    row[13] == checksum and row[12] == 0 and row[26:28] == b'\0\0',
+                    'FLAG_LFN', 'Malformed long-name chain on update flag')
+        for off in linked:
+            fs.data[off]=0xe5;allowed.append((off,1))
+        return bool(linked)
+    for name in ('MODE1','MODE2','MODE3','MODE4','MODE6','MODE7','UINCOMP'):
+        if name not in entries: continue
+        entry = entries[name]
+        require(not entry[3] & 16, 'BAD_MODE_FLAG', name+' must be a regular file')
+        discard_lfn(entry[0])
+        ranges, clusters = fs.delete_regular('updater/'+name)
+        allowed.extend(ranges); freed.extend(clusters); removed.append(name)
+    for name in ('MODE','MODE5'):
+        if name not in entries: continue
+        entry = entries[name]
+        require(not entry[3] & 16, 'BAD_MODE_FLAG', name+' must be a regular file')
+        had_lfn=discard_lfn(entry[0])
+        if had_lfn: normalized.append(name)
+        if entry[1] or entry[2]:
+            ranges, clusters = fs.empty_regular('updater/'+name)
+            allowed.extend(ranges); freed.extend(clusters)
+            if name not in normalized: normalized.append(name)
+    fs.replace('updater/dat4', b'\0\0')
+    for name in ('MODE','MODE5'):
+        if name in entries: continue
+        chosen = None
+        for index, off in enumerate(slots):
+            if fs.data[off] not in (0,0xe5): continue
+            # Do not inherit any unrelated live long-name chain.
+            if index and fs.data[slots[index-1]] not in (0,0xe5) and fs.data[slots[index-1]+11] == 0x0f:
+                require(fs.data[off] != 0, 'FLAG_LFN', 'Orphan long-name chain before UPDATER end marker')
+                continue
+            if fs.data[off] == 0:
+                require(index+1 < len(slots), 'NO_DIRECTORY_ROOM', 'UPDATER needs an end marker slot')
+                next_off=slots[index+1]
+                fs.data[next_off]=0
+                allowed.append((next_off,1))
+            chosen=off
+            break
+        require(chosen is not None, 'NO_DIRECTORY_ROOM', 'UPDATER has insufficient existing slots')
+        row=bytearray(32)
+        row[:11]=name.encode('ascii').ljust(11,b' ')
+        row[11],row[12]=0x20,8
+        row[14:26]=original[dat4_entry+14:dat4_entry+26]
+        require(row[20:22] == b'\0\0', 'FAT_HIGH_CLUSTER', 'Unexpected FAT12/16 high-cluster field')
+        fs.data[chosen:chosen+32]=row
+        allowed.append((chosen,32));created.append(name)
+    candidate=fs.bytes()
+    after=Fat(candidate)
     require(after.read('updater/mode') == after.read('updater/mode5') == b'', 'FLAG_VERIFY', 'Update flags failed readback')
+    for name in ('MODE','MODE5'):
+        require(after.locate('updater/'+name)[1:3] == (0,0), 'FLAG_VERIFY', 'Update flag is not clusterless')
     require(after.read('updater/dat4') == b'\0\0', 'GATE', 'Temporary version gate failed readback')
-    files_after = all_files(after)
-    require(set(files_after) - set(before_files) == {'UPDATER/' + n for n in created} and
-            not set(before_files) - set(files_after), 'FILES_CHANGED', 'Unexpected file set change')
-    for path, data in before_files.items():
-        expected = encode_version(gate) if path == 'UPDATER/DAT4' else data
-        require(files_after[path] == expected, 'FILE_CHANGED', 'Original file changed: ' + path)
-    require(candidate[fs.fat_start:fs.data_start] == original[fs.fat_start:fs.data_start],
-            'FAT_CHANGED', 'FAT or root directory changed')
-    changes = [i for i, (a, b) in enumerate(zip(original, candidate)) if a != b]
-    require(all(any(lo <= i < lo + n for lo, n in allowed) for i in changes),
-            'UNEXPECTED_DIFF', 'Candidate changed bytes outside the reviewed scope')
-    require(after.read('Backup.bin') == fs.read('Backup.bin'), 'CALIBRATION_CHANGED', 'Camera-specific backup data changed')
-    return candidate, dict(current=version_text(current), target='slot1:/BODYDATA.DAT',
-                           admission_basis='validated FAT settings structure and pinned updater environment',
-                           target_version_known_to_host=False,
-                           temporary_gate=version_text(gate), created_flags=created,
-                           changed_bytes=len(changes), changed_offsets=changes,
-                           allowed_ranges=allowed, calibration_preserved=True,
-                           other_files_preserved=True, FAT_unchanged=True)
+    files_after=all_files(after)
+    expected_files={**before_files, 'UPDATER/DAT4':b'\0\0', 'UPDATER/MODE':b'', 'UPDATER/MODE5':b''}
+    for name in removed: expected_files.pop('UPDATER/'+name)
+    require(files_after == expected_files, 'FILES_CHANGED', 'Unexpected settings file content/set change')
+    changes=[i for i,(a,b) in enumerate(zip(original,candidate)) if a != b]
+    require(all(any(lo <= i < lo+n for lo,n in allowed) for i in changes),
+            'UNEXPECTED_DIFF', 'Candidate changed bytes outside flags, DAT4 and owned FAT entries')
+    require(after.read('Backup.bin') == before_files['BACKUP.BIN'], 'CALIBRATION_CHANGED', 'Camera-specific backup data changed')
+    fat_unchanged=candidate[fs.fat_start:fs.root_start] == original[fs.fat_start:fs.root_start]
+    return candidate, dict(current=current, current_raw=raw_version.hex(), target='slot1:/BODYDATA.DAT',
+                          admission_basis='validated FAT settings structure and pinned updater environment',
+                          target_version_known_to_host=False, temporary_gate='0.00',
+                          created_flags=created, removed_flags=removed, normalized_flags=normalized,
+                          freed_flag_clusters=freed, changed_bytes=len(changes), changed_offsets=changes,
+                          changed_sectors=sorted({i//512 for i in changes}), allowed_ranges=allowed,
+                          calibration_preserved=True, other_files_preserved=True, FAT_unchanged=fat_unchanged)
 
 
 def inspect_sd_environment(image, config=PROFILE, *, camera_model="ILCE-7M4"):

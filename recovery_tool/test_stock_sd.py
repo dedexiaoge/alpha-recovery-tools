@@ -53,13 +53,14 @@ class StockSdOfflineTests(unittest.TestCase):
         self.assertEqual(Fat(candidate).read("Backup.bin"), Fat(original).read("Backup.bin"))
         self.assertEqual(candidate[512:3584], original[512:3584])
 
-    def test_other_update_mode_is_rejected(self):
+    def test_other_update_mode_is_normalized(self):
         original = bytearray(settings_fixture())
         original[4128:4139] = b"MODE1      "
         original[4139] = 0x20
         with patch.object(stock_sd, "SETTINGS_SIZE", len(original)):
-            with self.assertRaisesRegex(StockRecoveryError, "Another update mode"):
-                stock_sd.make_trigger(bytes(original))
+            candidate, plan = stock_sd.make_trigger(bytes(original))
+        self.assertEqual(plan["removed_flags"], ["MODE1"])
+        self.assertNotIn("MODE1", Fat(candidate).entries(3))
 
     def test_dry_run_requires_matching_card_and_never_writes_candidate(self):
         original = settings_fixture()
