@@ -12,7 +12,9 @@ function fixture(language, result = timeout) {
   const nodes = new Map(), requests = [], stages = [];
   const node = id => {
     if (!nodes.has(id)) nodes.set(id, { id, hidden: false, checked: true, disabled: false,
-      dataset: {}, textContent: '', className: '', addEventListener() {} });
+      dataset: {}, textContent: '', className: '', classList: {
+        names: new Set(), add(name) { this.names.add(name); }, remove(name) { this.names.delete(name); },
+        contains(name) { return this.names.has(name); } }, addEventListener() {} });
     return nodes.get(id);
   };
   let progress;
@@ -24,7 +26,10 @@ function fixture(language, result = timeout) {
       onProgress(fn) { progress = fn; }, async readLogs() { return ''; },
       async run(request) {
         requests.push(request);
-        if (request.action === 'prepare') return { status: 'READY', summary: 'fixture prepared' };
+        if (request.action === 'prepare') {
+          assert.equal(node('restoreResult').classList.contains('nor-timeout-guidance'), false);
+          return { status: 'READY', summary: 'fixture prepared' };
+        }
         if (request.action === 'restore_run') {
           progress({ stage: 'restore_nor_wait', elapsed_seconds: 300 });
           stages.push(node('restoreStageText').textContent);
@@ -52,11 +57,16 @@ function fixture(language, result = timeout) {
     assert.equal(f.api.state.busy, false);
     assert.equal(f.api.state.restoreFailure, true, 'NOR timeout is never total success');
     assert.equal(f.node('startRestore').disabled, false);
+    assert.equal(f.node('restoreResult').classList.contains('nor-timeout-guidance'), true);
     assert.match(f.node('status').className, /warning/);
     assert.equal(f.requests.length, 2, 'timeout display sends no cleanup or device commands');
     if (language === 'en') {
       assert.match(message, /Part 1: Storage restore is complete and verified/);
       assert.match(message, /result remains unconfirmed/);
+      assert.match(message, /check its functions and body firmware version/);
+      assert.match(message, /the recovery was successful/);
+      assert.match(message, /If the functions or body firmware version are not correct/);
+      assert.match(message, /\n\nTurn the camera on/);
       assert.match(message, /Disconnect all USB/);
       assert.match(message, /remove the battery, and wait 1 minute/);
       assert.match(message, /immediately click/);
@@ -67,6 +77,10 @@ function fixture(language, result = timeout) {
     } else {
       assert.match(message, /第一部分：存储恢复已完成并验证/);
       assert.match(message, /结果尚未确认/);
+      assert.match(message, /请开机检查相机功能和机身版本/);
+      assert.match(message, /就表示恢复成功/);
+      assert.match(message, /如果功能或机身版本不正常/);
+      assert.match(message, /\n\n请开机检查/);
       assert.match(message, /所有 USB/);
       assert.match(message, /取出电池，等待 1 分钟/);
       assert.match(message, /立即点击/);
@@ -90,5 +104,9 @@ function fixture(language, result = timeout) {
   await success.api.startRestore();
   assert.match(success.node('restoreResult').textContent, /Storage restore and startup data rebuild verified/);
   assert.equal(success.api.state.restoreFailure, false);
+  assert.equal(success.node('restoreResult').classList.contains('nor-timeout-guidance'), false);
+  assert.equal(failed.node('restoreResult').classList.contains('nor-timeout-guidance'), false);
+  const css = fs.readFileSync(path.join(__dirname, '../app/style.css'), 'utf8');
+  assert.match(css, /#restoreResult\.nor-timeout-guidance\{color:#b91c1c;font-weight:600;line-height:1\.8/);
   console.log('NOR timeout UI: bilingual guidance, strict qualification, target retained, new-task restart, ordinary failure and success passed');
 })().catch(error => { console.error(error); process.exitCode = 1; });

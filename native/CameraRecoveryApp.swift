@@ -48,15 +48,31 @@ private func restoreSkippedText(_ result: [String: Any]) -> String? {
 
 private let norWaitTimeoutMessage = """
 第一部分：存储恢复已完成并验证。
-启动数据重建（NOR）未在 5 分钟内返回确认，结果尚未确认。本次电脑端等待已结束，旧任务已解除阻塞。备份和本次日志均已保留。
-请按以下步骤重新开始：
+启动数据重建（NOR）未在 5 分钟内返回确认，结果尚未确认。本次电脑端等待已结束，旧任务已解除阻塞。
+
+请开机检查相机功能和机身版本。如果功能恢复、机身版本正常，就表示恢复成功。
+
+如果功能或机身版本不正常，请按以下步骤重新开始：
 1. 将相机电源拨到 OFF。
 2. 断开相机的所有 USB 连接及其他外部供电，取出电池，等待 1 分钟。
 3. 装回电池，在关机状态下接好 Multi 插头、USB 1（RP2040）和 USB 2（DATA）。
 4. 将相机电源拨到 ON，立即点击“检查连接”。
 5. 进入“恢复已保存状态”，保留所选的同一份备份，点击“从所选备份重新开始”。
+
+备份和本次日志均已保留。
 新任务会重新比较当前内容，只处理仍与备份不同的部分。
 """
+
+private struct NORWaitTimeoutGuidance: View {
+    let text: String
+    var body: some View {
+        Text(text)
+            .foregroundStyle(.red)
+            .fontWeight(.semibold)
+            .lineSpacing(6)
+            .fixedSize(horizontal: false, vertical: true)
+    }
+}
 
 private func restoreNORWaitTimeoutText(_ result: [String: Any]) -> String? {
     guard result["nor_wait_timeout"] as? Bool == true,
@@ -69,13 +85,18 @@ private func restoreNORWaitTimeoutText(_ result: [String: Any]) -> String? {
 private let englishText: [String: String] = [
     norWaitTimeoutMessage: """
 Part 1: Storage restore is complete and verified.
-The startup data rebuild (NOR) did not return confirmation within 5 minutes. Its result remains unconfirmed. The computer has stopped waiting, and the previous task no longer blocks a new task. Your backup and the logs from this attempt have been retained.
-To start again:
+The startup data rebuild (NOR) did not return confirmation within 5 minutes. Its result remains unconfirmed. The computer has stopped waiting, and the previous task no longer blocks a new task.
+
+Turn the camera on and check its functions and body firmware version. If the functions have recovered and the body firmware version is correct, the recovery was successful.
+
+If the functions or body firmware version are not correct, follow these steps to start again:
 1. Set the camera power switch to OFF.
 2. Disconnect all USB connections and other external power from the camera, remove the battery, and wait 1 minute.
 3. Reinsert the battery. With the camera off, connect the Multi plug, USB 1 (RP2040), and USB 2 (DATA).
 4. Set the camera power switch to ON, then immediately click “Check connection”.
 5. Open “Restore saved state”, keep the same backup selected, and click “Start again from selected backup”.
+
+Your backup and the logs from this attempt have been retained.
 The new task compares the current contents and handles only the remaining differences from the backup.
 """,
     "存储恢复已完成，正在等待启动数据重建返回；最多等待 5 分钟。": "Storage restore is complete. Waiting for the startup data rebuild to return; the maximum wait is 5 minutes.",
@@ -2320,7 +2341,7 @@ private struct ContentView: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
             HStack {
-                Text(t("ILCE-7M4 恢复工具  0.1.57"))
+                Text(t("ILCE-7M4 恢复工具  0.1.58"))
                     .font(.title2.bold())
                 Spacer()
                 Picker("语言 / Language", selection: $language) {
@@ -2718,7 +2739,9 @@ private struct ContentView: View {
                         }
                     }
                 }
-                if model.restoreHasPartialOutcome {
+                if model.taskMessage == norWaitTimeoutMessage {
+                    NORWaitTimeoutGuidance(text: t(model.taskMessage))
+                } else if model.restoreHasPartialOutcome {
                     Text(t(model.taskMessage)).foregroundStyle(.orange)
                     if let skipped = model.restoreSkippedLabel {
                         Text(t(skipped)).foregroundStyle(.secondary)
@@ -2830,6 +2853,28 @@ private struct ContentView: View {
         checkLayout(longSession, NSSize(width: 900, height: 640), "full long session in SwiftUI host")
         for language in [AppLanguage.chinese, AppLanguage.english] {
             defaults.setVolatileDomain([AppLanguage.preference: language], forName: UserDefaults.argumentDomain)
+            let timeoutText = translatedText(norWaitTimeoutMessage, language: language)
+            require(timeoutText.contains("\n\n"), "timeout guidance uses separate paragraphs")
+            let guidance = NSHostingView(rootView: NORWaitTimeoutGuidance(text: timeoutText)
+                .padding(24).frame(width: 900, alignment: .leading).background(Color.white))
+            let guidanceSize = guidance.fittingSize
+            require(guidanceSize.height > 250 && guidanceSize.height < 1000,
+                    "timeout guidance wraps without clipping at 900pt width")
+            if let previewDirectory = ProcessInfo.processInfo.environment["CAMERA_RECOVERY_PREVIEW_DIR"] {
+                let output = URL(fileURLWithPath: previewDirectory)
+                try FileManager.default.createDirectory(at: output, withIntermediateDirectories: true)
+                window.contentView = guidance
+                window.setContentSize(guidanceSize)
+                guidance.frame = NSRect(origin: .zero, size: guidanceSize)
+                RunLoop.main.run(until: Date().addingTimeInterval(0.05))
+                guidance.layoutSubtreeIfNeeded()
+                if let bitmap = guidance.bitmapImageRepForCachingDisplay(in: guidance.bounds) {
+                    guidance.cacheDisplay(in: guidance.bounds, to: bitmap)
+                    if let png = bitmap.representation(using: .png, properties: [:]) {
+                        try png.write(to: output.appendingPathComponent("nor-timeout-\(language).png"))
+                    }
+                }
+            }
             for message in [
                 "请断开 RP2040（USB 1）与电脑的连接，按住 RP2040 上的 BOOT 键，再将 USB 1 接回电脑。接好后松开 BOOT 键，然后点击“检查转接头”。",
                 "先将 Multi 插头接相机、USB 1 和 USB 2 的 USB-C 插头接电脑；再打开相机，立即点击“检查连接”进入临时恢复模式并读取 USB 2。",
@@ -3917,7 +3962,9 @@ private struct ContentView: View {
                   timedOut.restoreNORStatus == "WAIT_TIMEOUT", timedOut.restoreTarget == sameBackup,
                   timedOut.taskMessage == norWaitTimeoutMessage,
                   timedOut.taskMessage.contains("等待 1 分钟"),
-                  timedOut.taskMessage.contains("旧任务已解除阻塞") else {
+                  timedOut.taskMessage.contains("旧任务已解除阻塞"),
+                  timedOut.taskMessage.contains("请开机检查相机功能和机身版本"),
+                  timedOut.taskMessage.contains("如果功能或机身版本不正常") else {
                 throw NSError(domain: "NORTimeoutResult", code: 1)
             }
             let previousJob = timedOut.testRestoreJob

@@ -45,3 +45,6 @@ main{display:flex;flex-direction:column;overflow:hidden;min-height:0}.page.activ
 .card .result.stability-success{color:#26643a;font-weight:600}
 .card .result.stability-warning{color:#805900;font-weight:600}
 .card .result.stability-error{color:#a13e31;font-weight:600}
+
+/* NOR host-wait timeout guidance only; normal success keeps its existing style. */
+.card #restoreResult.nor-timeout-guidance{color:#b91c1c;font-weight:600;line-height:1.8;white-space:pre-wrap}
