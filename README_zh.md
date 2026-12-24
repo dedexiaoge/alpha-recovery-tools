@@ -16,7 +16,7 @@
 - **有焊接经验的用户** — 可以制作[工程线](https://github.com/DavidBuchanan314/ILCE-7M4-RE/blob/main/images/multi_breakout.jpg)。
 - **一般用户** — 可在 **拼多多**或**闲鱼**搜索 **蓝色土豆**（Multi 15-Pin Breakout，M15PB1）。海外用户可在 [bluepotato.shop](https://bluepotato.shop/?src=github) 购买（全球包邮）。现成转接板接线方便，信号稳定。
 - 保存完整备份所需的磁盘空间。SD 卡引导恢复还需要存储卡和匹配机型的官方固件包。
-- **A7R III 用户另需**：RP2040 推挽固件（`zve10_pico_pp_reset.uf2`，来自 [a7r3-toolkit](https://github.com/Kevin2651486613/a7r3-toolkit)，GPLv3），以及自己机身的一份 `boot0` 备份（`nflashaB0.read1.bin`），用于提取逐机解锁值。本项目不附带任何固件或逐机备份。
+- **A7R III 用户另需**：RP2040 推挽固件（`zve10_pico_pp_reset.uf2`，来自 [a7r3-toolkit](https://github.com/Kevin2651486613/a7r3-toolkit)，GPLv3），以及自己机身的一份 `boot0` 备份（`nflashaB0.read1.bin`，4 MiB，用于提取逐机解锁值）。**第一次使用时还没有 boot0，请先按下方「首次获取 boot0」做一次只读导出**；本项目不附带任何固件或逐机备份。
 
 ## 开始使用
 
@@ -47,6 +47,35 @@ flowchart TD
 
 - **支持范围**：备份（三区 + 16 个明文分区）与恢复写回（fragment 差分 + 读回验证）已实机验证。A7R III 的 eMMC 分区为明文（SDM2 魔数 `82461.00`，字节单位，分区类型 0/1/2），与 A7 IV 的 AES-XTS 加密分区不同，因此无需密钥派生。
 - **解锁值**：逐机唯一，由 tools 从 `boot0` 偏移 `0x200` 的 8 字节 `(V, C)` 校验并提取（满足 `crc32(V || C) == 0xFFFFFFFF`），不硬编码、不落盘。请在连接页与备份页选择自己的 `boot0` 备份文件。
+
+### 首次获取 boot0（第一次使用必须先做）
+
+这里有个先有鸡还是先有蛋的问题：BootROM 注入需要逐机解锁值 `V`，`V` 来自 `boot0`；而 `boot0` 存在相机 eMMC 的 `nflashaB0` 区域，读取它又需要先进入 fastboot（也就是先注入）。**破局办法是走 USB 服务模式（Senser）只读导出，不需要 Pico 注入，也不需要解锁值**：
+
+1. 克隆 [a7r3-toolkit](https://github.com/Kevin2651486613/a7r3-toolkit)，安装依赖：`pip install -r requirements.txt`（需 Python 3.10+）。
+2. 相机 USB 连接模式设为 **Mass Storage**（`054C:0BFF`），关机后接好 USB 数据线再开机。
+3. **以管理员身份**打开 PowerShell，进入 `a7r3-toolkit\linux` 目录：
+
+```powershell
+python -B .\host\a7r3_win_driver.py install-msc
+python -B .\host\a7r3_terminal_server.py --owner-authorized-exec --session-dir session\boot0 --idle-timeout 3600
+```
+
+4. 保持上面窗口运行，**另开一个 PowerShell** 进入同一目录，只导出 `nflashaB0` 一遍（4 MiB，`filecontrol` 模式相机侧零写入，约几十秒）：
+
+```powershell
+python -B .\host\a7r3_terminal_client.py --request-json '{"action":"raw-backup","mode":"filecontrol","passes":1,"regions":["nflashaB0"]}'
+python -B .\host\a7r3_terminal_client.py --request-json '{"action":"close"}'
+```
+
+5. 第一条命令返回的 JSON 里有 `backup_dir`，其中的 `nflashaB0.read1.bin` 就是所需 boot0；在 Camera Recovery 的连接页和备份页选择它即可。
+6. 关闭相机、等访问灯熄灭、拔掉 USB、取出电池约 30 秒，然后恢复原生 USB 驱动：
+
+```powershell
+python -B .\host\a7r3_win_driver.py restore
+```
+
+> 已经能通过 fastboot 读取的相机，也可以直接用 `fastboot fetch nflashaB0 nflashaB0.bin` 取得同一文件。boot0 是逐机私有数据，请只导出并保存自己相机的备份，不要分享或上传。
 - **注入时序**：注入结束后约 36 秒才会枚举 Fastboot，请耐心等待；检查连接完成后请勿长时间放置，A7R III 电源 MCU 的保活窗口约 4 分钟，超时会回到正常模式。
 - **cp-nor**：A7R III 三区模型中没有独立的 `cp-nor` 区域，恢复时跳过该项属预期行为。
 - **固件来源**：RP2040 推挽固件与 stage1/stage2 载荷来自 [Kevin2651486613/a7r3-toolkit](https://github.com/Kevin2651486613/a7r3-toolkit)（GPLv3），以子模块方式引用，不随本仓库分发二进制。
