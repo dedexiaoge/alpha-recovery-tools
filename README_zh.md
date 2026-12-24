@@ -6,9 +6,11 @@ CamRecovery15 **v0.2.2** 支持为 α7 III（A7M3 / ILCE-7M3）、α7 IV（A7M4 
 
 α1、α7S III、FX3、FX30 和 FX6 也可使用 SD 卡引导恢复。这五款机型仍待真机测试，暂不支持备份和从备份恢复。
 
+本工具用于维修：恢复相机自身保存的状态或索尼原厂固件，不安装第三方固件。英文恢复指南：[Sony camera bricked?](https://bluepotato.shop/recover-bricked-sony-camera/)
+
 ## 下载
 
-[GitHub Releases](https://github.com/happyfrog2026/a74-recovery-tools/releases) 提供 Windows x64 安装包和 macOS Apple silicon DMG。
+[GitHub Releases](https://github.com/happyfrog2026/alpha-recovery-tools/releases) 提供 Windows x64 安装包和 macOS Apple silicon DMG。
 
 ## 使用前准备
 
