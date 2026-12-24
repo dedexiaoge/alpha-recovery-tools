@@ -297,9 +297,14 @@ def _write_response(transport: FastbootTransport, name: str, payload: bytes, sec
             0 < len(payload) <= 512 * 1024, "unsupported write route/size")
     paired = isinstance(transport, FastbootTransport) and transport.paired
     if paired:
-        require(transport.camera_model == "ILCE-7M3" and not capability_restore and not fragment_mode
-                and name in {"nflasha1", "nflasha2"} and changed_range is not None,
-                "paired RAM writes require a guided P1/P2 fragment")
+        if transport.camera_model == "ILCE-7M3":
+            require(not capability_restore and not fragment_mode
+                    and name in {"nflasha1", "nflasha2"} and changed_range is not None,
+                    "paired RAM writes require a guided P1/P2 fragment")
+        else:
+            require(transport.camera_model == "ILCE-7RM3" and fragment_mode
+                    and changed_range is not None,
+                    "paired RAM writes require the A7R3 guarded fragment path")
         start, expected_data = changed_range
         transport.verify_product()
         total = transport.region_size(name) // SECTOR
@@ -597,7 +602,9 @@ def _apply_fragment_mode(job_dir: Path, manifest: dict, state: dict, *,
         state["epoch"] = 1
         durable_json(job_dir / "journal.json", state)
     with transport_factory() as transport:
-        require(transport.verify_product() == "ILCE-7M4",
+        expected_product = ("A7R3" if getattr(transport, "camera_model", "ILCE-7M4") == "ILCE-7RM3"
+                            else "ILCE-7M4")
+        require(transport.verify_product() == expected_product,
                 "unexpected fragment restore Fastboot product")
         _identity(transport, manifest["identity"], job_dir)
         if validator is not None:

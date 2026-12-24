@@ -400,8 +400,8 @@ ipcMain.handle('remove-fastboot-winusb', async (_event, language) => {
 ipcMain.handle('paths', () => ({ taskRoot: path.join(userRoot(), 'Tasks'), platform: process.platform, version: app.getVersion() }));
 
 ipcMain.handle('choose', async (_event, kind) => {
-  const properties = ['dat', 'firmware'].includes(kind) ? ['openFile'] : ['openDirectory'];
-  const options = { properties, filters: kind === 'dat' ? [{ name: 'DAT', extensions: ['dat'] }] : kind === 'firmware' ? [{ name: 'Original firmware', extensions: ['dat', 'exe', 'dmg'] }] : undefined };
+  const properties = ['dat', 'firmware', 'boot0'].includes(kind) ? ['openFile'] : ['openDirectory'];
+  const options = { properties, filters: kind === 'dat' ? [{ name: 'DAT', extensions: ['dat'] }] : kind === 'firmware' ? [{ name: 'Original firmware', extensions: ['dat', 'exe', 'dmg'] }] : kind === 'boot0' ? [{ name: 'boot0 backup', extensions: ['bin'] }] : undefined };
   const selection = await dialog.showOpenDialog(mainWindow, options);
   return selection.canceled ? null : selection.filePaths[0];
 });

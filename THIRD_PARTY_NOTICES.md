@@ -7,6 +7,7 @@ The application's original host code is provided under [PolyForm Noncommercial 1
 | DavidBuchanan314/ILCE-7M4-RE | Pinned submodule providing RP2040 and RAM recovery source and runtime references | Original notices in the submodule; copies in [third_party/licenses](third_party/licenses) |
 | Host toolkit adaptations | Firmware container and FAT handling adapted from the fixed upstream revision in [UPSTREAMS.json](UPSTREAMS.json) | [MIT notice](third_party/licenses/host-toolkit-LICENSE) |
 | [dino2048/zv-e10-toolkit](https://github.com/dino2048/zv-e10-toolkit/tree/ea8739294e2691f697e4174a4084414e3dee2bb5/fastboot) | ARM32 paired RAM protocol and local prebuilt references, tested upstream on ZV-E10 only | [MIT notice](third_party/licenses/zv-e10-toolkit-LICENSE) |
+| [Kevin2651486613/a7r3-toolkit](https://github.com/Kevin2651486613/a7r3-toolkit/tree/bfe803a4072bb41874832a58dac7932f5c7b53e0) | A7R3 CXD90045 ARM32 stage1/stage2 fastboot and PP16 bridge references (GPLv3) | [GPLv3 notice](third_party/licenses/a7r3-toolkit-LICENSE), [notice](third_party/licenses/a7r3-toolkit-NOTICE.md) |
 | PySquashfsImage 0.9.0 | Python dependency and corresponding source copy | [LGPL notice](third_party/vendor/PySquashfsImage-0.9.0/LICENSE.LGPL), [GPL text](third_party/vendor/PySquashfsImage-0.9.0/LICENSE.GPL3) |
 | pyserial 3.5 | Python serial transport | Upstream BSD license |
 | PyUSB 1.3.1 | Python USB transport | Upstream BSD license |

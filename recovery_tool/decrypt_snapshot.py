@@ -29,10 +29,26 @@ def derive_key() -> bytes:
     return key
 
 
-def table(raw: Path) -> list[dict]:
+def table(raw: Path, camera_model: str = "ILCE-7M4") -> list[dict]:
+    """Parse the SDM2 partition table into sector-unit ``start_sector``/``sectors``.
+
+    The SDM2 header magic itself identifies the layout: A7M4 uses ``82462.00``
+    with sector-unit start/size and AES-XTS encrypted slots; A7R3 uses
+    ``82461.00`` with byte-unit start/size and plaintext slots. The magic is
+    read from the raw header, so the model hint only overrides when the caller
+    supplies one; otherwise the header is authoritative.
+    """
     with raw.open("rb") as stream:
         header = stream.read(4096)
-    if header[:8] != b"82462.00":
+    if camera_model == "ILCE-7RM3":
+        expected_magic, byte_units = b"82461.00", True
+    else:
+        # Auto-detect from the header magic (works without a model hint).
+        if header[:8] == b"82461.00":
+            expected_magic, byte_units = b"82461.00", True
+        else:
+            expected_magic, byte_units = b"82462.00", False
+    if header[:8] != expected_magic:
         raise RuntimeError("SDM2 magic/version mismatch")
     if len(header) < 32:
         raise RuntimeError("short SDM2 header")
@@ -41,10 +57,17 @@ def table(raw: Path) -> list[dict]:
         raise RuntimeError("SDM2 entry count outside header")
     entries = []
     for i in range(count):
-        start, sectors, kind, flags = struct.unpack_from("<4I", header, 32 + i * 16)
+        start, size, kind, flags = struct.unpack_from("<4I", header, 32 + i * 16)
         if flags & 1:
-            entries.append({"slot": i + 1, "start_sector": start, "sectors": sectors,
-                            "partition_type": kind, "bytes": sectors * SECTOR})
+            if byte_units:
+                if start % SECTOR or size % SECTOR:
+                    raise RuntimeError("A7R3 SDM2 slot is not sector aligned")
+                start_sector, sectors = start // SECTOR, size // SECTOR
+            else:
+                start_sector, sectors = start, size
+            entries.append({"slot": i + 1, "start_sector": start_sector,
+                            "sectors": sectors, "partition_type": kind,
+                            "bytes": sectors * SECTOR})
     if not entries:
         raise RuntimeError("SDM2 contains no valid partitions")
     by_start = sorted(entries, key=lambda x: x["start_sector"])
@@ -64,6 +87,7 @@ def decrypt_one(raw: Path, out: Path, entry: dict, key: bytes):
     pending = out.with_name(out.name + ".partial")
     if pending.exists() or out.exists():
         raise FileExistsError(f"decrypted output already exists: {out}")
+    # A7M4 entries use sector-unit start_sector/sectors.
     start, count = entry["start_sector"], entry["sectors"]
     with raw.open("rb") as source, pending.open("xb") as dest:
         source.seek(start * SECTOR)
@@ -74,6 +98,27 @@ def decrypt_one(raw: Path, out: Path, entry: dict, key: bytes):
             tweak = (start + i).to_bytes(16, "little")
             transform = Cipher(algorithms.AES(key), modes.XTS(tweak)).decryptor()
             dest.write(transform.update(block) + transform.finalize())
+        dest.flush()
+        os.fsync(dest.fileno())
+    pending.chmod(0o600)
+    pending.replace(out)
+
+
+def _copy_plaintext_slot(raw: Path, out: Path, entry: dict) -> None:
+    """Copy an A7R3 plaintext slot (sector-unit start_sector/sectors) without decryption."""
+    pending = out.with_name(out.name + ".partial")
+    if pending.exists() or out.exists():
+        raise FileExistsError(f"decrypted output already exists: {out}")
+    start = entry["start_sector"] * SECTOR
+    remaining = entry["sectors"] * SECTOR
+    with raw.open("rb") as source, pending.open("xb") as dest:
+        source.seek(start)
+        while remaining:
+            chunk = source.read(min(8 * 1024 * 1024, remaining))
+            if not chunk:
+                raise RuntimeError("short raw slot")
+            dest.write(chunk)
+            remaining -= len(chunk)
         dest.flush()
         os.fsync(dest.fileno())
     pending.chmod(0o600)
@@ -101,7 +146,7 @@ def _validate_recorded_coverage(verified: dict, receipt: dict) -> None:
         raise RuntimeError("raw manifest sizes differ from recorded capture coverage")
 
 
-def decrypt(folder: Path):
+def decrypt(folder: Path, camera_model: str = "ILCE-7M4"):
     folder = Path(folder)
     raw = folder / "nflasha.raw.bin"
     verified = json.loads((folder / "verified.json").read_text())
@@ -136,7 +181,7 @@ def decrypt(folder: Path):
     try:
         if "nflasha" not in verified:
             raise RuntimeError("raw user-area region unavailable")
-        entries = table(raw)
+        entries = table(raw, camera_model)
     except RuntimeError as exc:
         if manifest.get("partitions"):
             raise RuntimeError("previously decrypted layout is now unsupported") from exc
@@ -145,12 +190,19 @@ def decrypt(folder: Path):
                         finished_utc=datetime.now(timezone.utc).isoformat())
         save(manifest_path, manifest)
         return manifest
-    manifest["decryption_status"] = "SUPPORTED"
+    # Prefer the model hint, but fall back to the header magic (authoritative).
+    with raw.open("rb") as _stream:
+        _magic = _stream.read(8)
+    is_a7r3 = camera_model == "ILCE-7RM3" or _magic == b"82461.00"
+    if is_a7r3:
+        manifest["decryption_status"] = "PLAINTEXT"
+    else:
+        manifest["decryption_status"] = "SUPPORTED"
     complete = {x["slot"]: x for x in manifest["partitions"]}
     if len(complete) != len(manifest["partitions"]):
         raise RuntimeError("duplicate decrypted slot manifest rows")
     _preserve_uncommitted(manifest_path.with_suffix(".tmp"), manifest, outdir)
-    key = derive_key()
+    key = None if is_a7r3 else derive_key()
     for entry in entries:
         slot = entry["slot"]
         path = outdir / f"nflasha{slot:02d}.decrypted.bin"
@@ -168,7 +220,10 @@ def decrypt(folder: Path):
         _preserve_uncommitted(pending, manifest, outdir)
         _preserve_uncommitted(path, manifest, outdir)
         print(f"decrypt slot {slot}: {entry['bytes']:,} bytes", flush=True)
-        decrypt_one(raw, path, entry, key)
+        if is_a7r3:
+            _copy_plaintext_slot(raw, path, entry)
+        else:
+            decrypt_one(raw, path, entry, key)
         item = dict(entry, file=path.name, sha256=sha256(path))
         manifest["partitions"].append(item)
         save(manifest_path, manifest)
@@ -179,8 +234,8 @@ def decrypt(folder: Path):
     return manifest
 
 
-def verify_snapshot(folder: Path, *, progress=None) -> dict:
-    """Rehash a completed double-read and its 15 derived images without writes."""
+def verify_snapshot(folder: Path, *, progress=None, camera_model: str = "ILCE-7M4") -> dict:
+    """Rehash a completed double-read and its derived images without writes."""
     folder = Path(folder)
     verified = json.loads((folder / "verified.json").read_text())
     receipt = json.loads((folder / "capture-receipt.json").read_text())
@@ -227,7 +282,7 @@ def verify_snapshot(folder: Path, *, progress=None) -> dict:
         return {"status": "VERIFIED", "raw_regions": len(verified),
                 "decrypted_slots": 0, "decryption_status": "UNSUPPORTED",
                 "decryption_error": manifest["decryption_error"]}
-    entries = {row["slot"]: row for row in table(folder / "nflasha.raw.bin")}
+    entries = {row["slot"]: row for row in table(folder / "nflasha.raw.bin", camera_model)}
     rows = manifest.get("partitions", [])
     if len(rows) != len(entries) or {row["slot"] for row in rows} != set(entries):
         raise RuntimeError("decrypted slot manifest is incomplete")
@@ -241,8 +296,11 @@ def verify_snapshot(folder: Path, *, progress=None) -> dict:
            path.stat().st_size != expected["bytes"] or verify_hash(path) != row["sha256"]:
             raise RuntimeError(f"decrypted slot mismatch: {row['slot']}")
     report("done")
+    # The manifest itself records the truth; only fall back to the model hint.
+    status = manifest.get("decryption_status") or (
+        "PLAINTEXT" if camera_model == "ILCE-7RM3" else "SUPPORTED")
     return {"status": "VERIFIED", "raw_regions": len(verified),
-            "decrypted_slots": len(entries), "decryption_status": "SUPPORTED"}
+            "decrypted_slots": len(entries), "decryption_status": status}
 
 
 def main(argv=None):

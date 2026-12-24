@@ -157,6 +157,10 @@ def _download_flash(transport: FastbootTransport, part: Fragment, region: str = 
             raise RestoreError("short USB download write")
     transport._reply()
     transport._send(f"flash:{region}")
+    if getattr(transport, "camera_model", "ILCE-7M4") == "ILCE-7RM3":
+        # A7R3 stage2 answers a bare OKAY after flash (no INFO sector count).
+        transport._reply()
+        return
     expected = f"wrote {part.sectors} sectors to {region}".encode()
     wrote_seen = False
     for _ in range(128):

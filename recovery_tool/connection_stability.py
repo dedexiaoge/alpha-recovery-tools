@@ -23,7 +23,7 @@ def _error(exc):
 
 
 def run(backend, receipt_path: Path, *, stop_requested=lambda: False, progress=None,
-        camera_model='ILCE-7M4', monotonic=time.monotonic, sleep=time.sleep,
+        camera_model='ILCE-7M4', boot0=None, monotonic=time.monotonic, sleep=time.sleep,
         duration_seconds=DURATION_SECONDS, interval_seconds=INTERVAL_SECONDS):
     """Never write storage or reboot to ordinary mode; close handles between probes.
 
@@ -104,6 +104,8 @@ def run(backend, receipt_path: Path, *, stop_requested=lambda: False, progress=N
         report['current_mode'] = 'UNKNOWN'
         pins = ram.pair_metadata(camera_model) if paired else {'payload_sha256': CONNECTION_PAYLOAD_SHA256}
         task = {'inputs': {'camera_model': camera_model}, **pins}
+        if boot0:
+            task['inputs']['boot0'] = boot0
         port = (report['last_control'] or {}).get('port')
         if port:
             task['inputs']['port'] = port

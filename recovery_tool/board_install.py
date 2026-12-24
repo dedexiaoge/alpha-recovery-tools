@@ -1,4 +1,9 @@
-"""Explicit, evidence-producing installation of the pinned David RP2040 bridge."""
+"""Explicit, evidence-producing installation of the pinned RP2040 bridge.
+
+Supports two camera generations:
+  * ILCE-7M4: David's ``uart_boot`` firmware (``uart_boot 1/2`` ping).
+  * ILCE-7RM3: a7r3-toolkit push-pull firmware (``zve10_uart_pp 16`` ping).
+"""
 
 from __future__ import annotations
 
@@ -21,18 +26,20 @@ M3_UF2_RELATIVE = Path("recovery_tool/stock_assets/m3-usb/bridge-pp16.uf2")
 M3_UF2_SHA256 = "38927ef1e02b73bd7e5e4df048f87624b8c837c762bb4b85bafdbcb5599944f6"
 M3_PINGS = (b"zve10_uart_pp 16",)
 
+M3_LIKE_MODELS = ("ILCE-7M3", "ILCE-7RM3")
+
 
 class BoardInstallError(RuntimeError):
     pass
 
 
 def default_uf2(camera_model: str = "ILCE-7M4") -> Path:
-    relative = M3_UF2_RELATIVE if camera_model == "ILCE-7M3" else UF2_RELATIVE
+    relative = M3_UF2_RELATIVE if camera_model in M3_LIKE_MODELS else UF2_RELATIVE
     return Path(__file__).resolve().parent.parent / relative
 
 
 def expected_pings(camera_model: str = "ILCE-7M4") -> tuple[bytes, ...]:
-    return M3_PINGS if camera_model == "ILCE-7M3" else KNOWN_PINGS
+    return M3_PINGS if camera_model in M3_LIKE_MODELS else KNOWN_PINGS
 
 
 def validate_uf2(path: Path, *, camera_model: str = "ILCE-7M4") -> dict:
@@ -40,7 +47,7 @@ def validate_uf2(path: Path, *, camera_model: str = "ILCE-7M4") -> dict:
     path = path.expanduser().resolve()
     data = path.read_bytes()
     digest = hashlib.sha256(data).hexdigest()
-    expected = M3_UF2_SHA256 if camera_model == "ILCE-7M3" else UF2_SHA256
+    expected = M3_UF2_SHA256 if camera_model in M3_LIKE_MODELS else UF2_SHA256
     if digest != expected:
         raise BoardInstallError(f"UF2 SHA-256 differs from the reviewed {camera_model} adapter build: {digest}")
     if not data or len(data) % 512:
@@ -126,7 +133,7 @@ def _ports() -> list[str]:
     return list_ports()
 
 
-def _ping(port: str) -> bytes:
+def _ping(port: str, camera_model: str = "ILCE-7M4") -> bytes:
     from .bridge import Bridge
     with Bridge(port) as bridge:
         bridge.send(1)
@@ -180,7 +187,7 @@ def install(*, uf2: Path | None = None, volume: Path | None = None,
             raise BoardInstallError("Multiple RP2040 CDC ports; specify --port after identifying the board")
         if ports:
             try:
-                version = _ping(ports[0])
+                version = _ping(ports[0], camera_model)
             except Exception as exc:
                 evidence["events"].append({"ping_port": ports[0], "result": "failed", "detail": str(exc)})
             else:
@@ -219,7 +226,7 @@ def install(*, uf2: Path | None = None, volume: Path | None = None,
                 raise BoardInstallError("Multiple RP2040 CDC ports appeared; cannot attribute PING to the installed board")
             if current:
                 try:
-                    version = _ping(current[0])
+                    version = _ping(current[0], camera_model)
                 except Exception as exc:
                     last_error = str(exc)
                 else:

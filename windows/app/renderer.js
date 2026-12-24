@@ -5,7 +5,7 @@ const state = {
   backupParent: null, backupJob: null, backupRecovery: null, restoreTarget: null, restoreJob: null,
   dat: null, card: null, cardConflict: null, official: false, sdStep: 'entry', fromHelper: false, cameraRoute: false, waitingStock: false, restoreFailure: false,
   backupStarted: null, backupFinished: null, backupVerified: false, restoreStarted: null,
-  restoreFinished: null, norStarted: null, norFinished: null, stockStarted: null
+  restoreFinished: null, norStarted: null, norFinished: null, stockStarted: null, boot0: null
 };
 
 function setText(id, text) {
@@ -338,8 +338,11 @@ async function startRestore() {
   setText('norTimer', '');
   showRestorePhase('stage', '正在准备恢复…');
   const job = newJob('scoped_restore', parentOf(state.restoreTarget));
-  const prepared = await run({ action: 'prepare', kind: 'scoped_restore',
-    inputs: { target_snapshot: state.restoreTarget, camera_model: connectionCameraModel(), restore_profile: 'capability' }, output_dir: job }, 'restoreResult');
+  const restoreInputs = { target_snapshot: state.restoreTarget, restore_profile: 'capability',
+                          camera_model: connectionCameraModel() };
+  if (connectionCameraModel() === 'ILCE-7RM3' && state.boot0) restoreInputs.boot0 = state.boot0;
+  const prepared = await run({ action: 'prepare', kind: 'scoped_restore', inputs: restoreInputs,
+    output_dir: job }, 'restoreResult');
   if (prepared?.status !== 'READY') {
     state.restoreFinished = Date.now();
     showRestorePhase(null);
@@ -411,7 +414,9 @@ async function checkConnection(readOnly) {
     return;
   }
   const action = readOnly || before === 'present' ? 'connection_probe' : 'connection_enter_ram';
-  const result = await run({ action, confirmed: true, camera_model: connectionCameraModel() }, 'connectionResult');
+  const request = { action, confirmed: true, camera_model: connectionCameraModel() };
+  if (connectionCameraModel() === 'ILCE-7RM3' && state.boot0) request.boot0 = state.boot0;
+  const result = await run(request, 'connectionResult');
   state.controlVerified = result?.control?.status === 'READY';
   if (result) {
     const labels = { READY: '连接已验证', UNAVAILABLE: '尚未就绪', MISSING: '未识别到设备',
@@ -540,7 +545,7 @@ function updateTimers() {
 }
 setInterval(updateTimers, 1000);
 bind('cameraReady', () => page('connection'));
-const sdModels = [['ILCE-7M4','A7 IV'],['ILCE-7RM5','A7R V'],['ILCE-7M3','A7 III'],['ILCE-7SM3','A7S III'],['ILCE-1','A1'],['ILCE-1M2','A1 II'],['ILCE-9M3','A9 III'],['ILME-FX2','FX2'],['ILME-FX3','FX3'],['ILME-FX3A','FX3A'],['ILME-FX6','FX6'],['ILME-FX30','FX30']];
+const sdModels = [['ILCE-7M4','A7 IV'],['ILCE-7RM5','A7R V'],['ILCE-7RM3','A7R III'],['ILCE-7M3','A7 III'],['ILCE-7SM3','A7S III'],['ILCE-1','A1'],['ILCE-1M2','A1 II'],['ILCE-9M3','A9 III'],['ILME-FX2','FX2'],['ILME-FX3','FX3'],['ILME-FX3A','FX3A'],['ILME-FX6','FX6'],['ILME-FX30','FX30']];
 for (const [id, name] of sdModels) {
   byId('sdModel').add(new Option(`${name} (${id})`, id));
   byId('initialModel').add(new Option(`${name} (${id})`, id));
@@ -555,7 +560,7 @@ bind('confirmModel', () => {
   byId('modelChooser').hidden = true;
   updateSDModelPresentation();
 });
-function storageModelSupported() { return ['ILCE-7M3', 'ILCE-7M4', 'ILCE-7RM5'].includes(connectionCameraModel()); }
+function storageModelSupported() { return ['ILCE-7M3', 'ILCE-7M4', 'ILCE-7RM5', 'ILCE-7RM3'].includes(connectionCameraModel()); }
 function usbRecovery() { return byId('sdModel').value === 'ILCE-7M3'; }
 
 function officialInstructions() {
@@ -590,6 +595,25 @@ const guidedSDModels = new Map([['ILCE-7M4', {hardware_tested: true, card_slot: 
 function connectionCameraModel() {
   return byId('sdModel').value;
 }
+function chooseBoot0(destinationId) {
+  return async () => {
+    const selected = await window.camera.choose('boot0');
+    if (!selected) return;
+    state.boot0 = selected;
+    setText(destinationId, selected);
+    setText('boot0Path', selected);
+    setText('connectionBoot0Path', selected);
+  };
+}
+bind('chooseBoot0', chooseBoot0('boot0Path'));
+bind('chooseConnectionBoot0', chooseBoot0('connectionBoot0Path'));
+function refreshA7r3Boot0UI() {
+  const isA7r3 = connectionCameraModel() === 'ILCE-7RM3';
+  byId('a7r3ConnectionBoot0').hidden = !isA7r3;
+  byId('a7r3Boot0').hidden = !isA7r3;
+}
+byId('sdModel').addEventListener('change', refreshA7r3Boot0UI);
+refreshA7r3Boot0UI();
 function guidedSlotText(text) {
   return guidedSDModels.get(byId('sdModel').value)?.card_slot === 'B' ? text.replaceAll('卡槽 1', '卡槽 B').replaceAll('槽 1', '槽 B').replaceAll('slot 1', 'slot B') : text;
 }

@@ -69,14 +69,23 @@ def _sdm2(path: Path) -> tuple[list[dict], bytes]:
     with path.open("rb") as stream:
         header = stream.read(4096)
     _require(len(header) >= SECTOR and header[:4] == b"8246", f"invalid SDM2 header: {path}")
+    # A7R3 uses magic 82461.00 with byte-unit start/size; A7M4 uses 82462.00
+    # with sector-unit start/size. Normalise both to sector units.
+    byte_units = header[:8] == b"82461.00"
     count = struct.unpack_from("<I", header, 8)[0]
     _require(0 < count <= (len(header) - 32) // 16, f"unexpected SDM2 slot count {count}: {path}")
     slots = []
     for i in range(count):
-        start, sectors, kind, flags = struct.unpack_from("<4I", header, 32 + 16 * i)
+        start, size, kind, flags = struct.unpack_from("<4I", header, 32 + 16 * i)
         if flags & 1:
-            _require(sectors > 0, f"empty valid SDM2 slot {i + 1}")
-            slots.append({"name": f"nflasha{i + 1}", "start_sector": start,
+            _require(size > 0, f"empty valid SDM2 slot {i + 1}")
+            if byte_units:
+                _require(start % SECTOR == 0 and size % SECTOR == 0,
+                         f"non-sector-aligned A7R3 SDM2 slot {i + 1}")
+                start_sector, sectors = start // SECTOR, size // SECTOR
+            else:
+                start_sector, sectors = start, size
+            slots.append({"name": f"nflasha{i + 1}", "start_sector": start_sector,
                           "sectors": sectors, "partition_type": kind})
     ordered = sorted(slots, key=lambda s: s["start_sector"])
     for left, right in zip(ordered, ordered[1:]):

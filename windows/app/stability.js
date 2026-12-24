@@ -60,7 +60,9 @@
     const clock = setInterval(render, 1000);
     try {
       // run disables all operation buttons synchronously. Only cancellation is available.
-      const pending = run({ action: 'connection_stability', camera_model: connectionCameraModel() }, 'stabilityResult');
+      const stabilityRequest = { action: 'connection_stability', camera_model: connectionCameraModel() };
+      if (connectionCameraModel() === 'ILCE-7RM3' && state.boot0) stabilityRequest.boot0 = state.boot0;
+      const pending = run(stabilityRequest, 'stabilityResult');
       byId('stopStability').disabled = false;
       const result = await pending;
       merge(result || {});

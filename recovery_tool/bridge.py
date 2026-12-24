@@ -1,4 +1,12 @@
-"""RP2040 uart_boot bridge protocol. No camera action occurs on import/discovery."""
+"""RP2040 uart_boot bridge protocol. No camera action occurs on import/discovery.
+
+Supports two camera generations over the same CDC command/event framing:
+  * ILCE-7M4  (CXD90057): David's uart_boot firmware, ``uart_boot 1/2`` ping.
+  * ILCE-7RM3 (CXD90045): a7r3-toolkit push-pull firmware, ``zve10_uart_pp 16``
+    ping, Multi-port wiring (GP28=TX / GP27=RST / GP29=RX), and the
+    SET_UNLOCK/MEM_WRITE/SET_ENTRY BootROM record sequence with a per-camera
+    unlock token read from the owner's boot0 backup (never hardcoded).
+"""
 
 from __future__ import annotations
 
@@ -8,15 +16,41 @@ import time
 import zlib
 from pathlib import Path
 
+# David's ILCE-7M4 uart_boot firmware pings.
 VERSIONS = {b"uart_boot 1", b"uart_boot 2"}
 ARM32_SENDER = b"zve10_uart_od 15"
 M3_SENDER = b"zve10_uart_pp 16"
 # Candidate from the upstream ZV-E10 EXBL header. Unverified on ILCE-7M3.
 ARM32_ROM_TOKEN = 0x8CB102DC
+# CXD90045 BootROM serial-boot record types (shared by the ARM32 models).
+A7R3_VERSIONS = {M3_SENDER, ARM32_SENDER}
+A7R3_SET_UNLOCK = 0x0000
+A7R3_MEM_WRITE = 0x0001
+A7R3_SET_ENTRY = 0xFFFF
+A7R3_LOAD_ADDR = 0xFE020000
+A7R3_ENTRY = 0xFE020001
+A7R3_CHUNK = 4084
 LOAD_ADDR = 0xFE020000
 MAX_RECORD_PAYLOAD = 512
 RECORD_GAP = 0.0144
 TRANSMIT_START = 0.5
+
+
+def extract_a7r3_token_from_boot0(boot0_path: Path) -> int:
+    """Read (V, C) from an A7R3 boot0 backup at +0x200 and return the unlock V.
+
+    The BootROM requires ``crc32(V || C) == 0xFFFFFFFF``; V is the low 32-bit
+    word. Neither V nor C is printed or written to disk by this function.
+    """
+    path = Path(boot0_path)
+    with path.open("rb") as handle:
+        handle.seek(0x200)
+        raw = handle.read(8)
+    if len(raw) != 8:
+        raise ValueError(f"boot0 image too short to contain token at +0x200: {path}")
+    if (zlib.crc32(raw) & 0xFFFFFFFF) != 0xFFFFFFFF:
+        raise ValueError(f"boot0+0x200 failed BootROM crc32(V || C) == 0xFFFFFFFF check: {path}")
+    return struct.unpack_from("<I", raw, 0)[0]
 
 
 class BridgeError(RuntimeError):
@@ -62,15 +96,22 @@ def boot_records(payload: bytes, addr: int = LOAD_ADDR, entry: int | None = None
     yield record(0x0123, 0)
 
 
-def arm32_records(stage1: bytes):
+def arm32_records(stage1: bytes, token: int = ARM32_ROM_TOKEN):
     """Thumb entry, aligned chunks and matching opening/closing ROM records."""
     if not stage1 or len(stage1) > 8192:
         raise ValueError("invalid ARM32 first-stage length")
-    yield record(0, ARM32_ROM_TOKEN)
-    for offset in range(0, len(stage1), 4084):
-        yield record(1, LOAD_ADDR + offset, stage1[offset:offset + 4084])
+    if not 0 <= token <= 0xFFFFFFFF:
+        raise ValueError("token must be uint32")
+    yield record(0, token)
+    for offset in range(0, len(stage1), A7R3_CHUNK):
+        yield record(1, LOAD_ADDR + offset, stage1[offset:offset + A7R3_CHUNK])
     yield record(0xFFFF, LOAD_ADDR | 1)
-    yield record(0, ARM32_ROM_TOKEN)
+    yield record(0, token)
+
+
+def a7r3_boot_records(payload: bytes, token: int) -> list[bytes]:
+    """PR-compatible name for the shared CXD90045 BootROM record sequence."""
+    return list(arm32_records(payload, token))
 
 
 class Bridge:
@@ -141,6 +182,14 @@ class Bridge:
             raise BridgeError(f"unexpected bridge firmware version: {version!r}")
         return version
 
+    def ping_a7r3(self, on_uart=None) -> bytes:
+        """Ping an A7R3 push-pull bridge; accept only the a7r3-toolkit versions."""
+        self.send(1)
+        version = self.ack(on_uart=on_uart)
+        if version not in A7R3_VERSIONS:
+            raise BridgeError(f"unexpected A7R3 bridge firmware version: {version!r}")
+        return version
+
     def reset(self, on_uart=None):
         self.send(2)
         self.ack(on_uart=on_uart)
@@ -194,17 +243,19 @@ class Bridge:
             raise BridgeError("ARM32 bridge is not idle with open-drain output")
 
     def boot_arm32(self, stage1: bytes, *, camera_model="ILCE-7M4", on_stage=None, sleep=time.sleep,
-                   monotonic=time.monotonic):
+                   monotonic=time.monotonic, token: int | None = None):
         """One reset and a bounded series of complete groups, then release TX.
 
         Neither the upstream stage1 nor its open-drain sender supplies the
         ARM64 UART ready line. The host checks the actual running code by USB.
         """
-        records = tuple(arm32_records(stage1))
+        if token is None:
+            token = ARM32_ROM_TOKEN
+        records = tuple(arm32_records(stage1, token))
         report = on_stage or (lambda name, data: None)
         version = self.ping(arm32=True)
-        if camera_model == "ILCE-7M3" and version != M3_SENDER:
-            raise BridgeError("M3 RAM entry requires the PP16 Multi adapter firmware")
+        if camera_model in ("ILCE-7M3", "ILCE-7RM3") and version != M3_SENDER:
+            raise BridgeError("CXD90045 RAM entry requires the PP16 Multi adapter firmware")
         report("ping_ack", version)
         if version in (ARM32_SENDER, M3_SENDER):
             self._check_idle()
@@ -214,12 +265,12 @@ class Bridge:
             self.reset()
             report("reset_ack", b"")
             sleep(0.1)
-            deadline = monotonic() + (6 if camera_model == "ILCE-7M3" else 15)
+            deadline = monotonic() + (6 if camera_model in ("ILCE-7M3", "ILCE-7RM3") else 15)
             while True:
                 for item in records:
                     self.blob(item)
                     report("record_ack", b"")
-                    sleep(RECORD_GAP if camera_model == "ILCE-7M3" else 0.002)
+                    sleep(RECORD_GAP if camera_model in ("ILCE-7M3", "ILCE-7RM3") else 0.002)
                 if monotonic() >= deadline:
                     break
                 sleep(0.05)

@@ -577,6 +577,7 @@ private struct SDCamera: Identifiable {
     static let models = [
         Self(id: "ILCE-7M4", name: "A7 IV"),
         Self(id: "ILCE-7RM5", name: "A7R V"),
+        Self(id: "ILCE-7RM3", name: "A7R III"),
         Self(id: "ILCE-7M3", name: "A7 III"),
         Self(id: "ILCE-7SM3", name: "A7S III"),
         Self(id: "ILCE-1", name: "A1"),
@@ -914,6 +915,7 @@ private final class WorkerClient {
     @Published var sdStep: SDStep = .entry
     @Published var showModelSelection = UserDefaults.standard.string(forKey: "CameraRecoveryModel") == nil
     @Published var usbFirmware: URL?
+    @Published var boot0Path: URL?
     @Published var sdCameraModel = preferredCameraModel() {
         didSet {
             guard oldValue != sdCameraModel else { return }
@@ -946,7 +948,7 @@ private final class WorkerClient {
         "ILCE-7RM5": ["hardware_tested": true, "card_slot": "1"]
     ]
     @Published var sdModelsLoaded = false
-    var storageModelSupported: Bool { ["ILCE-7M3", "ILCE-7M4", "ILCE-7RM5"].contains(sdCameraModel) }
+    var storageModelSupported: Bool { ["ILCE-7M3", "ILCE-7M4", "ILCE-7RM5", "ILCE-7RM3"].contains(sdCameraModel) }
     var usbFirmwareRecovery: Bool { sdCameraModel == "ILCE-7M3" }
     var supportsAdapterRecovery: Bool { usbFirmwareRecovery || guidedSDModels[sdCameraModel] != nil }
     var connectionCameraModel: String { sdCameraModel }
@@ -1604,7 +1606,10 @@ private final class WorkerClient {
         dataState = "正在检查"
         currentModeState = "正在检查"
         connectionMessage = ""
-        run(["action": "connection_enter_ram", "confirmed": true, "camera_model": connectionCameraModel]) { result in
+        var request: [String: Any] = ["action": "connection_enter_ram", "confirmed": true,
+                                      "camera_model": connectionCameraModel]
+        if connectionCameraModel == "ILCE-7RM3", let boot0 = boot0Path { request["boot0"] = boot0.path }
+        run(request) { result in
             let control = result["control"] as? [String: Any] ?? [:]
             let data = result["data"] as? [String: Any] ?? [:]
             let controlStatus = self.value(control, "status")
@@ -2000,6 +2005,7 @@ private final class WorkerClient {
         guard powerConfirmed && spaceConfirmed else { taskMessage = "请确认相机供电和保存空间。"; return }
         guard controlVerified else { taskMessage = "请先验证 Multi 转接头。"; return }
         guard let outputDirectory else { taskMessage = "请选择备份保存位置。"; return }
+        if sdCameraModel == "ILCE-7RM3" && boot0Path == nil { taskMessage = "A7R III 需要先选择 boot0 备份（nflashaB0.read1.bin）以提取解锁值。"; return }
         backupStartedAt = Date()
         backupFinishedAt = nil
         backupVerified = false
@@ -2008,7 +2014,9 @@ private final class WorkerClient {
         taskMessage = ""
         backupEvidenceState = "正在建立备份任务…"
         backupModeState = ""
-        run(["action": "prepare", "kind": "full_backup", "inputs": ["camera_model": sdCameraModel], "output_dir": job]) { result in
+        var backupInputs: [String: Any] = ["camera_model": sdCameraModel]
+        if sdCameraModel == "ILCE-7RM3", let boot0 = boot0Path { backupInputs["boot0"] = boot0.path }
+        run(["action": "prepare", "kind": "full_backup", "inputs": backupInputs, "output_dir": job]) { result in
             guard self.value(result, "status") == "READY" else {
                 self.backupFinishedAt = Date()
                 self.backupEvidenceState = "备份尚未开始。"
@@ -2149,9 +2157,11 @@ private final class WorkerClient {
         restoreVerifiedFragments = 0
         restoreFailedFragments = 0
         let job = newJob("scoped_restore", in: restoreTarget.deletingLastPathComponent())
+        var restoreInputs: [String: Any] = ["target_snapshot": restoreTarget.path,
+                                           "camera_model": sdCameraModel, "restore_profile": "capability"]
+        if sdCameraModel == "ILCE-7RM3", let boot0 = boot0Path { restoreInputs["boot0"] = boot0.path }
         run(["action": "prepare", "kind": "scoped_restore",
-             "inputs": ["target_snapshot": restoreTarget.path,
-                        "camera_model": sdCameraModel, "restore_profile": "capability"], "output_dir": job]) { result in
+             "inputs": restoreInputs, "output_dir": job]) { result in
             guard self.value(result, "status") == "READY" else { self.taskMessage = self.taskResultText(result); return }
             self.restoreJob = job
             self.runRestore(job)
@@ -2502,6 +2512,15 @@ private struct ContentView: View {
         if panel.runModal() == .OK, let url = panel.url { completion(url) }
     }
 
+    private func chooseBoot0(_ completion: (URL) -> Void) {
+        let panel = NSOpenPanel()
+        panel.canChooseDirectories = false
+        panel.canChooseFiles = true
+        panel.allowsMultipleSelection = false
+        panel.prompt = t("选择 boot0 备份")
+        if panel.runModal() == .OK, let url = panel.url { completion(url) }
+    }
+
     private func chooseMountedCard(_ completion: (URL) -> Void) {
         let panel = NSOpenPanel()
         panel.canChooseDirectories = true
@@ -2515,7 +2534,7 @@ private struct ContentView: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
             HStack {
-                Text("CamRecovery15  v0.2.2")
+                Text("CamRecovery15  v0.2.3")
                     .font(.title2.bold())
                 Spacer()
                 Picker("语言 / Language", selection: $language) {
@@ -2688,6 +2707,11 @@ private struct ContentView: View {
                     .foregroundStyle(model.dataVerified ? .green : .primary)
                 Text(t("相机当前模式：\(model.currentModeState)"))
                 Text(t(model.connectionMessage)).foregroundStyle(.secondary)
+                if model.sdCameraModel == "ILCE-7RM3" {
+                    Text(model.boot0Path?.path ?? t("尚未选择 boot0 备份（nflashaB0.read1.bin）。"))
+                        .lineLimit(1).font(.caption)
+                    Button(t("选择 boot0 备份…")) { chooseBoot0 { model.boot0Path = $0 } }.disabled(model.busy)
+                }
                 Button(t("检查连接")) { model.checkConnection() }.buttonStyle(.borderedProminent).disabled(model.busy)
             }.frame(maxWidth: .infinity, alignment: .leading)
         }
@@ -2889,6 +2913,11 @@ private struct ContentView: View {
                 if let job = model.backupJobPath { Text(t("最近任务目录：") + job).font(.caption).textSelection(.enabled) }
                 Toggle(t("相机电量充足，电脑保持唤醒"), isOn: $model.powerConfirmed)
                 Toggle(t("保存位置有足够空间"), isOn: $model.spaceConfirmed)
+                if model.sdCameraModel == "ILCE-7RM3" {
+                    Text(model.boot0Path?.path ?? t("尚未选择 boot0 备份（nflashaB0.read1.bin）。"))
+                        .lineLimit(1).font(.caption)
+                    Button(t("选择 boot0 备份…")) { chooseBoot0 { model.boot0Path = $0 } }.disabled(model.busy)
+                }
                 Button(t("只检查 Multi 转接头")) { model.probeControlForTask() }.disabled(model.busy)
                 Button(t("开始备份")) { model.startBackup() }.buttonStyle(.borderedProminent).disabled(model.busy || !model.storageModelSupported)
                 if let started = model.backupStartedAt {
