@@ -12,27 +12,15 @@ import re
 import sys
 
 from . import ram_payloads as ram
-from .sd_models import SUPPORTED_GUIDED_MODELS, SUPPORTED_STORAGE_MODELS
+from .sd_models import SUPPORTED_GUIDED_MODELS
 
 VID, PID = 0x18D1, 0x4EE0
 PRODUCT = "ILCE-7M4"
 SERIAL = "ILCE7M4-fastboot"
-
-# A7R3 (ILCE-7RM3) stage2 fastboot identity, per a7r3-toolkit prebuilt manifest.
-A7R3_PRODUCT = "A7R3"
-A7R3_SERIAL = "A7R3-stage2"
-A7R3_BUILD_ID = "a7r3-stage2-flash-20261127"
-A7R3_REGIONS = ("nflashaB0", "nflashaB1", "nflasha")
-# stage1 (serial-boot injection) identity — enumerated before stage2 is loaded.
-A7R3_STAGE1_PRODUCT = "ILCE-7RM3"
-A7R3_STAGE1_SERIAL = "A7R3-fastboot"
-A7R3_STAGE1_VERSION = "0.4"
-A7R3_STAGE2_LOAD_ADDR = 0xFE300000
-
 TIMEOUT_MS = 3500
 REGIONS = {"nflashaB0", "nflashaB1", "nflasha", "cp-nor"}
 SONY_VID, SONY_NORMAL_PID = 0x054C, 0x0DA5
-SD_CAMERA_MODELS = SUPPORTED_STORAGE_MODELS
+SD_CAMERA_MODELS = SUPPORTED_GUIDED_MODELS
 
 
 def fastboot_products(camera_model: str = PRODUCT) -> tuple[str, ...]:
@@ -93,9 +81,7 @@ def observe_normal_camera_usb(camera_model: str = PRODUCT) -> dict | None:
             "interface_classes": interfaces}
 
 
-def valid_region(region: str, camera_model: str = PRODUCT) -> bool:
-    if camera_model == "ILCE-7RM3":
-        return region in A7R3_REGIONS or re.fullmatch(r"nflasha[1-9][0-9]*", region) is not None
+def valid_region(region: str) -> bool:
     return region in REGIONS or re.fullmatch(r"nflasha[1-9][0-9]*", region) is not None
 
 
@@ -359,35 +345,10 @@ class FastbootTransport:
 
     def command(self, command: str) -> bytes:
         if not (command.startswith("getvar:") or command.startswith("oem partition dump ")
-                or command.startswith("oem cetus dumpnor:") or command == "upload"
-                or command.startswith("fetch:") or command.startswith("oem partition")):
+                or command.startswith("oem cetus dumpnor:") or command == "upload"):
             raise ValueError("read-only transport refuses this Fastboot command")
         self._send(command)
         return self._reply()[1]
-
-    def load_stage2_a7r3(self, blob: bytes) -> None:
-        """Load and jump to A7R3 stage2 over an enumerated stage1 Fastboot.
-
-        Follows a7r3-toolkit ``bootstrap.py``: download the stage2 binary into
-        the stage1 RAM staging buffer, then ``oem load``/``oem call`` into it.
-        After this the device re-enumerates with serial ``A7R3-stage2``.
-        """
-        if not blob or len(blob) > 0x10000:
-            raise FastbootError("A7R3 stage2 blob is empty or exceeds 64 KiB window")
-        self._send(f"download:{len(blob):08x}")
-        tag, value = self._reply((b"DATA",))
-        if tag != b"DATA" or value != f"{len(blob):08x}".encode("ascii"):
-            raise FastbootError(f"A7R3 stage2 download handshake failed: {tag!r} {value!r}")
-        chunk = 4096
-        for offset in range(0, len(blob), chunk):
-            data = blob[offset:offset + chunk]
-            if self.backend.write(data, TIMEOUT_MS) != len(data):
-                raise FastbootError("short A7R3 stage2 download write")
-        self._reply()  # OKAY after download completes
-        self._send(f"oem load:{A7R3_STAGE2_LOAD_ADDR:08x}")
-        self._reply()
-        self._send(f"oem call:{A7R3_STAGE2_LOAD_ADDR | 1:08x}")
-        # stage2 jumps immediately; the device may re-enumerate without replying.
 
     def verify_product(self) -> str:
         self._verified = False
@@ -458,19 +419,17 @@ class FastbootTransport:
         # Non-returning Thumb entry inherits stage1's USB endpoints. The next
         # reply belongs to the first stage2 getvar, not to oem call.
         self._send(f"oem call:{ram.STAGE2_ADDR | 1:08x}")
-        if self.camera_model in ("ILCE-7M3", "ILCE-7RM3"):
+        if self.camera_model == "ILCE-7M3":
             self._send("oem emmc-init")
             self._reply()
 
     def region_size(self, region: str) -> int:
         if not self._verified:
             self.verify_product()
-        if not valid_region(region, self.camera_model):
+        if not valid_region(region):
             raise ValueError(f"unsupported region {region!r}")
-        if self.paired and self.camera_model == "ILCE-7M3" and region not in {"nflasha", "nflasha1", "nflasha2"}:
+        if self.paired and self.camera_model != "ILCE-7M3" and region not in {"nflasha", "nflasha1", "nflasha2"}:
             raise ValueError(f"unsupported guided ARM32 region {region!r}")
-        if self.paired and self.camera_model == "ILCE-7RM3" and region not in A7R3_REGIONS:
-            raise ValueError(f"unsupported A7R3 region {region!r}")
         if region == "cp-nor":
             return 64 * 1024 * 1024
         value = self.command(f"getvar:partition-size:{region}").decode("ascii", "strict")

@@ -344,13 +344,9 @@ def _backup_reentry_checkpoint(folder: Path) -> None:
     snapshot.resume_anchors(folder, receipt)
 
 
-def expected_fastboot_product(camera_model):
-    return "A7R3" if camera_model == "ILCE-7RM3" else "ILCE-7M4"
-
-
 def _check_model_scope(kind, inputs):
     model = inputs.get("camera_model", "ILCE-7M4")
-    if kind not in ("stock_sd_recovery", "board_install") and model not in ("ILCE-7M4", "ILCE-7RM5", "ILCE-7M3", "ILCE-7RM3"):
+    if kind not in ("stock_sd_recovery", "board_install") and model not in ("ILCE-7M4", "ILCE-7RM5", "ILCE-7M3"):
         raise ValueError(f"{model} is only available for guided SD recovery")
     if kind == "stock_sd_recovery" and model not in ("ILCE-7M4", "ILCE-7RM5") and inputs.get("payload"):
         raise ValueError("This guided model requires its pinned RAM payload")
@@ -583,11 +579,6 @@ class Backend:
             return self.transport_factory(camera_model=camera_model)
         return self.transport_factory()
 
-    def _bound_transport_factory(self, camera_model):
-        if self.transport_factory is FastbootTransport and camera_model != "ILCE-7M4":
-            return lambda: self.transport_factory(camera_model=camera_model)
-        return self.transport_factory
-
     def connection_probe(self, progress: Progress | None = None, *, camera_model="ILCE-7M4") -> dict:
         """Inspect control and DATA USB independently; never reset either device."""
         paired = ram.uses_pair(camera_model)
@@ -682,11 +673,10 @@ class Backend:
                 "capability_verified": control["status"] == data["status"] == "READY",
                 **({"normal_return_handled": True, "reboot_sent": False,
                     "current_mode": "FASTBOOT" if data["status"] == "READY" else data.get("mode") or "UNKNOWN"}
-                   if camera_model in ("ILCE-7M3", "ILCE-7RM3") else {})}
+                   if camera_model == "ILCE-7M3" else {})}
 
     def connection_enter_ram(self, *, confirmed: bool = False,
-                             progress: Progress | None = None, camera_model="ILCE-7M4",
-                             boot0: str | None = None) -> dict:
+                             progress: Progress | None = None, camera_model="ILCE-7M4") -> dict:
         """Explicitly enter RAM Fastboot with a verified control bridge.
 
         This can reset the camera. A normal connection check never calls it.
@@ -697,27 +687,12 @@ class Backend:
                     "summary": "RAM entry was not confirmed", "next_action": "Confirm the explicit camera mode change first",
                     "requires_confirmation": True, "capability_verified": False,
                     **({"normal_return_handled": True, "reboot_sent": False,
-                        "current_mode": "UNKNOWN"} if camera_model in ("ILCE-7M3", "ILCE-7RM3") else {})}
+                        "current_mode": "UNKNOWN"} if camera_model == "ILCE-7M3" else {})}
         before = self.connection_probe(progress, camera_model=camera_model)
         if before["data"]["status"] == "READY":
             return before
         if before["control"]["status"] != "READY" or before["data"]["status"] not in {"MSC", "NORMAL_USB", "UNAVAILABLE"}:
             return before
-        if camera_model == "ILCE-7RM3":
-            if not boot0:
-                return {**before, "status": "NO_WRITE", "capability_verified": False,
-                        "summary": "A7R III RAM entry requires the owner's boot0 backup (nflashaB0.read1.bin) to derive the unlock token",
-                        "next_action": "Select the boot0 backup for this A7R III first"}
-            from .bridge import extract_a7r3_token_from_boot0
-            try:
-                extract_a7r3_token_from_boot0(_path(boot0))
-            except (OSError, ValueError) as exc:
-                return {**before, "status": "NO_WRITE", "capability_verified": False,
-                        "summary": f"A7R III boot0 backup is invalid: {exc}",
-                        "next_action": "Select the original nflashaB0.read1.bin from this camera's backup"}
-            task_inputs = {"camera_model": camera_model, "boot0": str(_path(boot0))}
-        else:
-            task_inputs = {"camera_model": camera_model}
         paired = ram.uses_pair(camera_model)
         pins = ram.pair_metadata(camera_model) if paired else {"payload_sha256": CONNECTION_PAYLOAD_SHA256}
         try:
@@ -730,7 +705,7 @@ class Backend:
                     "summary": "Pinned RAM payload is missing or changed",
                     "next_action": "Use an intact local application package before trying again"}
         try:
-            with self._transport({"inputs": task_inputs, **pins},
+            with self._transport({"inputs": {"camera_model": camera_model}, **pins},
                                  progress):
                 pass
         except Exception as exc:
@@ -793,14 +768,7 @@ class Backend:
                 raise RuntimeError("one RP2040 bridge port is required to enter RAM Fastboot")
             port = ports[0]
         if paired:
-            token = None
-            if camera_model == "ILCE-7RM3":
-                from .bridge import extract_a7r3_token_from_boot0
-                boot0 = inputs.get("boot0")
-                if not boot0:
-                    raise RuntimeError("A7R3 RAM entry requires inputs.boot0 (owner's nflashaB0 backup)")
-                token = extract_a7r3_token_from_boot0(_path(boot0))
-            return self._enter_paired(port, camera_model, progress, token=token)
+            return self._enter_paired(port, camera_model, progress)
         payload = _path(inputs.get("payload") or DEFAULT_PAYLOAD).read_bytes()
         expected = task.get("payload_sha256")
         actual = hashlib.sha256(payload).hexdigest()
@@ -849,22 +817,21 @@ class Backend:
             emit(progress, "bridge_diagnostic",
                  f"Bridge UART bytes={trace.uart_bytes}, marker={uart_ready}, result={outcome}; receipt={receipt}")
 
-    def _enter_paired(self, port, camera_model, progress, token=None):
+    def _enter_paired(self, port, camera_model, progress):
         pair = ram.load_pair(camera_model)
-        route = {"ILCE-7M3": "verified M3 Multi route", "ILCE-7RM3": "verified A7R3 Multi route"}.get(
-            camera_model, "experimental model route")
-        emit(progress, "bridge", f"{camera_model} paired RAM Fastboot entry ({route})")
+        emit(progress, "bridge", f"{camera_model} paired RAM Fastboot entry" +
+             (" (verified M3 Multi route)" if camera_model == "ILCE-7M3" else " (experimental model route)"))
         trace = _BridgeDiagnostic(port, pair.stage1)
         outcome = "bridge_incomplete"
         try:
             trace.stage("stage2_sha256", ram.pair_metadata(camera_model)["stage2_sha256"].encode())
             with Bridge(port) as bridge:
-                bridge.boot_arm32(pair.stage1, camera_model=camera_model, on_stage=trace.stage, token=token)
+                bridge.boot_arm32(pair.stage1, camera_model=camera_model, on_stage=trace.stage)
             emit(progress, "bridge_upload", "ARM32 serial transfer complete. Keep DATA USB connected "
                  "while the host checks stage1 and loads the paired stage2.")
             # Stage1 waits up to 30 seconds for a VBUS transition before
             # starting its USB controller when DATA is already connected.
-            deadline = time.monotonic() + (90 if camera_model in ("ILCE-7M3", "ILCE-7RM3") else 50)
+            deadline = time.monotonic() + (90 if camera_model == "ILCE-7M3" else 50)
             while time.monotonic() < deadline:
                 try:
                     found = self.transport_factory(camera_model=camera_model, handoff=pair)
@@ -1023,7 +990,7 @@ class Backend:
             inputs["restore_profile"] = "capability"
         emit(progress, "prepare", f"Checking {kind} inputs")
         if kind == "board_install":
-            board_model = inputs.get("camera_model", "ILCE-7M4")
+            board_model = get_sd_model(inputs.get("camera_model", "ILCE-7M4")).id
             uf2 = _path(inputs.get("uf2") or board_install.default_uf2(board_model))
             review = board_install.validate_uf2(uf2, camera_model=board_model)
             capability = True
@@ -1103,8 +1070,7 @@ class Backend:
         elif kind == "scoped_restore":
             target = _path(inputs["target_snapshot"])
             if not inputs.get("current_snapshot"):
-                decrypt_snapshot.verify_snapshot(target, progress=progress,
-                                                 camera_model=inputs.get("camera_model", "ILCE-7M4"))
+                decrypt_snapshot.verify_snapshot(target, progress=progress)
                 target_pins = {name: tx.digest(target / name) for name in
                                ("verified.json", "capture-receipt.json",
                                 "decrypted/manifest.json")}
@@ -1690,7 +1656,6 @@ class Backend:
         liveness check against this capture, not proof of physical identity;
         the transaction still performs its full identity and live triage.
         """
-        camera_model = task["inputs"].get("camera_model", "ILCE-7M4")
         current = job_dir / "current-snapshot"
         source = current / "nflasha.raw.bin"
         capture_receipt = current / "capture-receipt.json"
@@ -1747,8 +1712,8 @@ class Backend:
         def probe() -> bool:
             path = probe_dir / f"sector0-{uuid4().hex}.bin"
             try:
-                with self._bound_transport_factory(camera_model)() as transport:
-                    if transport.verify_product() != expected_fastboot_product(camera_model):
+                with self.transport_factory() as transport:
+                    if transport.verify_product() != "ILCE-7M4":
                         raise ValueError("RAM Fastboot product changed")
                     if anchor is not None:
                         transport.read_region("nflasha", path, offset=0, length=512)
@@ -1906,7 +1871,6 @@ class Backend:
         """Start or resume one-target restore with a private fresh preimage."""
         job_dir = _path(job_dir)
         task = _task(job_dir)
-        camera_model = task["inputs"].get("camera_model", "ILCE-7M4")
         if self._m3_storage_task(task):
             return self._m3_restore_storage(job_dir, task, progress)
         if task["kind"] != "scoped_restore" or task["inputs"].get("current_snapshot"):
@@ -1983,7 +1947,7 @@ class Backend:
                     json.loads(capture_receipt.read_text()).get("status") == "VERIFIED" and
                     json.loads(decrypted_manifest.read_text()).get("status") == "VERIFIED")
                 if already_verified:
-                    decrypt_snapshot.verify_snapshot(current, camera_model=camera_model)
+                    decrypt_snapshot.verify_snapshot(current)
                     emit(progress, "snapshot", "Reusing verified current restore capture")
                 else:
                     emit(progress, "snapshot", "Capturing current eMMC regions twice; CP NOR is not read")
@@ -1993,7 +1957,7 @@ class Backend:
                     if first_open:
                         first_open = False
                         return self._transport(task, progress)
-                    return self._bound_transport_factory(camera_model)()
+                    return self.transport_factory()
                 def guarded_capture_reentry():
                     emit(progress, "restore_reconnect", "Checking guarded RAM Fastboot reentry during restore capture")
                     return self._transport(task, progress)
@@ -2033,8 +1997,8 @@ class Backend:
                     probe = folder / f"capture-idle-{uuid4().hex}.bin"
                     try:
                         try:
-                            with self._bound_transport_factory(camera_model)() as transport:
-                                if transport.verify_product() != expected_fastboot_product(camera_model):
+                            with self.transport_factory() as transport:
+                                if transport.verify_product() != "ILCE-7M4":
                                     raise ValueError("capture RAM product changed")
                                 transport.read_region("nflasha", probe, offset=0, length=512)
                             if probe.read_bytes() != anchor:
@@ -2074,8 +2038,7 @@ class Backend:
                                      auto_retry_usb=True, progress=capture_progress,
                                      reentry_factory=guarded_capture_reentry,
                                      profile="restore_current", idle_hook=capture_idle_hook,
-                                     backup_fastboot_state=self.backup_fastboot_state,
-                                     camera_model=camera_model)
+                                     backup_fastboot_state=self.backup_fastboot_state)
                 capture_budget = json.loads(capture_receipt.read_text()).get("retry_consecutive_used", 0)
                 if type(capture_budget) is not int or not 0 <= capture_budget <= snapshot.MAX_USB_RETRIES:
                     raise ValueError("saved restore capture retry count invalid")
@@ -2090,8 +2053,8 @@ class Backend:
                     if not already_verified:
                         for partial in (current / "decrypted").glob("*.partial"):
                             partial.rename(partial.with_name(partial.name + f".interrupted-{uuid4().hex}"))
-                        decrypt_snapshot.decrypt(current, camera_model=camera_model)
-                        decrypt_snapshot.verify_snapshot(current, camera_model=camera_model)
+                        decrypt_snapshot.decrypt(current)
+                        decrypt_snapshot.verify_snapshot(current)
                     if cancelled.is_set():
                         raise HostWorkCancelled("restore local plan cancelled")
                     emit(host_progress, "restore_plan",
@@ -2184,7 +2147,7 @@ class Backend:
                 with guarded_restore_transport(force_bridge=force_bridge):
                     pass
             state = tx.apply_with_reconnect(stage,
-                                            transport_factory=self._bound_transport_factory(camera_model),
+                                            transport_factory=self.transport_factory,
                                             progress=progress,
                                             reconnect=guarded_restore_reentry,
                                             host_load=host_load,
@@ -2390,7 +2353,6 @@ class Backend:
     def apply(self, job_dir: Path, progress: Progress | None = None) -> dict:
         job_dir = _path(job_dir)
         task = _task(job_dir)
-        camera_model = task["inputs"].get("camera_model", "ILCE-7M4")
         if self._m3_storage_task(task) and task["kind"] == "full_backup":
             return self._m3_apply_backup(job_dir, task, progress)
         kind = task["kind"]
@@ -2452,7 +2414,7 @@ class Backend:
                                          for rows in passes.values())
                     if saved.get("status") != "VERIFIED" and (saved.get("reads") or saved_segments):
                         try:
-                            with self._bound_transport_factory(camera_model)() as transport:
+                            with self.transport_factory() as transport:
                                 snapshot._verify_resume_identity(transport, folder, saved)
                         except snapshot.BackupAnchorMismatch as exc:
                             item = exc.evidence
@@ -2464,11 +2426,10 @@ class Backend:
                             raise failure from exc
                         emit(progress, "backup_anchor_verified", "Saved and live backup anchors match")
                 backup_receipt = snapshot.capture(
-                    folder, transport_factory=self._bound_transport_factory(camera_model), auto_retry_usb=True,
+                    folder, transport_factory=self.transport_factory, auto_retry_usb=True,
                     progress=progress, reentry_factory=guarded_reentry,
-                    backup_fastboot_state=inspect_fastboot if self.backup_fastboot_state else None,
-                    camera_model=camera_model)
-                decrypted = decrypt_snapshot.decrypt(job_dir / "snapshot", camera_model=camera_model)
+                    backup_fastboot_state=inspect_fastboot if self.backup_fastboot_state else None)
+                decrypted = decrypt_snapshot.decrypt(job_dir / "snapshot")
                 result = _backup_verified_result(job_dir, backup_receipt, decrypted)
                 result.update(backup_retry_used=backup_receipt.get("retry_consecutive_used", 0),
                               backup_retry_total=len(backup_receipt.get("retry_events", [])),
@@ -2628,7 +2589,6 @@ class Backend:
     def verify(self, job_dir: Path, progress: Progress | None = None) -> dict:
         job_dir = _path(job_dir)
         task = _task(job_dir)
-        camera_model = task["inputs"].get("camera_model", "ILCE-7M4")
         if _m3_usb(task):
             journal = job_dir / "journal.json"
             if journal.is_file():
@@ -2659,7 +2619,7 @@ class Backend:
                 if any(tx.digest(target / name) != digest
                        for name, digest in task["target_snapshot_pins"].items()):
                     raise ValueError("selected target backup receipt changed")
-                decrypt_snapshot.verify_snapshot(current, camera_model=camera_model)
+                decrypt_snapshot.verify_snapshot(current)
                 plan = scoped_restore_plan.build_plan(current, target, profile=profile,
                                                      validation_mode=task.get("validation_mode"))
                 stage = job_dir / "scoped-stage"
@@ -2709,7 +2669,7 @@ class Backend:
         if kind == "full_backup":
             folder = job_dir / "snapshot"
             try:
-                decrypt_snapshot.verify_snapshot(folder, camera_model=camera_model)
+                decrypt_snapshot.verify_snapshot(folder)
             except (OSError, ValueError, KeyError, RuntimeError) as exc:
                 return _result(job_dir, "INCOMPLETE", str(exc),
                                "Resume capture after reconnect")
@@ -2722,14 +2682,13 @@ class Backend:
     def speed_probe(self, job_dir: Path, progress: Progress | None = None) -> dict:
         """Optional read-only camera throughput sample; no uptime estimate."""
         job_dir = _path(job_dir)
-        task = _task(job_dir)
-        camera_model = task["inputs"].get("camera_model", "ILCE-7M4")
+        _task(job_dir)
         sample = job_dir / "speed-probe-4mib.bin"
         if sample.exists() or sample.with_name(sample.name + ".partial").exists():
             raise FileExistsError("speed probe output already exists")
         emit(progress, "speed_probe", "Reading 4 MiB from RAM Fastboot")
         start = time.monotonic()
-        with self._bound_transport_factory(camera_model)() as transport:
+        with self.transport_factory() as transport:
             transport.read_region("nflasha", sample, length=4 * 1024 * 1024)
         elapsed = time.monotonic() - start
         result = _result(job_dir, "VERIFIED", "Read-only camera transfer sample complete",

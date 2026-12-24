@@ -25,41 +25,26 @@ REGIONS = {
     "nflasha": 1_914_699_776,
     "cp-nor": 64 * 1024 * 1024,
 }
-# A7R3 (ILCE-7RM3) exposes three eMMC regions and no CP NOR. The nflasha user
-# area capacity differs from the A7M4 value (verified on ILCE-7RM3 v3.10).
-A7R3_REGIONS = {
-    "nflashaB0": 4 * 1024 * 1024,
-    "nflashaB1": 4 * 1024 * 1024,
-    "nflasha": 1_954_545_664,
-}
 RESTORE_CURRENT_PROFILE = "restore-current-no-cp-nor-v1"
 EMMC_RECAPTURE_PROFILE = "emmc-region-recapture-v1"
 REGIONAL_RECAPTURE_PROFILE = "raw-region-recapture-v1"
 RESTORE_CURRENT_REGIONS = {name: size for name, size in REGIONS.items() if name != "cp-nor"}
-A7R3_RESTORE_CURRENT_REGIONS = {name: size for name, size in A7R3_REGIONS.items()}
 
 
-def regions_for(camera_model: str = "ILCE-7M4") -> dict[str, int]:
-    """Return the region table for a camera model (A7R3 has no cp-nor)."""
-    return A7R3_REGIONS if camera_model == "ILCE-7RM3" else REGIONS
-
-
-def captured_regions(receipt: dict, camera_model: str = "ILCE-7M4") -> dict[str, int]:
+def captured_regions(receipt: dict) -> dict[str, int]:
     """Derive the exact recorded region set; never infer a missing NOR file."""
-    table = regions_for(camera_model)
-    restore_current = A7R3_RESTORE_CURRENT_REGIONS if camera_model == "ILCE-7RM3" else RESTORE_CURRENT_REGIONS
     if "capture_regions" in receipt:
         regions = receipt["capture_regions"]
-        if (not isinstance(regions, dict) or set(regions) - set(table) or
+        if (not isinstance(regions, dict) or set(regions) - set(REGIONS) or
                 any(type(size) is not int or size <= 0 or size % 512 for size in regions.values())):
             raise ValueError("invalid recorded capture regions")
         return dict(regions)
     profile = receipt.get("capture_profile")
     omitted = receipt.get("not_captured_regions")
     if profile is None and omitted is None:
-        return table
+        return REGIONS
     if profile == RESTORE_CURRENT_PROFILE and omitted == ["cp-nor"]:
-        return restore_current
+        return RESTORE_CURRENT_REGIONS
     raise ValueError("invalid snapshot capture profile or omitted regions")
 CHUNK_BYTES = {"cp-nor": 8 * 1024 * 1024}
 DEFAULT_CHUNK_BYTES = 64 * 1024 * 1024
@@ -426,20 +411,17 @@ def _capture_pass(folder: Path, region: str, attempt: str, output: Path,
 def capture(folder: Path, *, transport_factory=None, auto_retry_usb: bool = False,
             progress=None, sleep=time.sleep, reentry_factory=None,
             profile: str = "full", idle_hook=None, backup_fastboot_state=None,
-            require_all_regions: bool = False, only_region: str | None = None,
-            camera_model: str = "ILCE-7M4"):
+            require_all_regions: bool = False, only_region: str | None = None):
     regional = only_region is not None
-    table = regions_for(camera_model)
-    restore_current = A7R3_RESTORE_CURRENT_REGIONS if camera_model == "ILCE-7RM3" else RESTORE_CURRENT_REGIONS
     if profile not in ("full", "restore_current"):
         raise ValueError("unknown snapshot capture profile")
-    if regional and (profile != "full" or only_region not in table or
+    if regional and (profile != "full" or only_region not in REGIONS or
                      auto_retry_usb or reentry_factory is not None):
         raise ValueError("regional recapture requires one exposed region and a single attach-only session")
     if regional:
         backup_fastboot_state = None
-    regions = ({"full": table, "restore_current": restore_current}[profile]
-               if not regional else {only_region: table[only_region]})
+    regions = ({"full": REGIONS, "restore_current": RESTORE_CURRENT_REGIONS}[profile]
+               if not regional else {only_region: REGIONS[only_region]})
     managed_backup = profile == "full" and backup_fastboot_state is not None and reentry_factory is not None
     transport_factory = transport_factory or FastbootTransport
     folder = Path(folder)
@@ -474,9 +456,6 @@ def capture(folder: Path, *, transport_factory=None, auto_retry_usb: bool = Fals
         receipt.setdefault("previous_failures", []).append({
             "recorded_utc": datetime.now(timezone.utc).isoformat(),
             "error": receipt.get("error"), "failure": receipt.get("failure")})
-    if "camera_model" in receipt and receipt["camera_model"] != camera_model:
-        raise ValueError("saved snapshot camera model differs from the selected model")
-    receipt["camera_model"] = camera_model
     receipt["status"] = "IN_PROGRESS"
     receipt.pop("error", None)
     receipt.pop("failure", None)

@@ -31,8 +31,6 @@ STAGE2_ADDR = 0xFE300000
 
 
 def uses_pair(camera_model: str) -> bool:
-    if camera_model == "ILCE-7RM3":
-        return True
     return get_sd_model(camera_model).platform == "arm32"
 
 
@@ -41,16 +39,8 @@ M3_ASSETS = (
     ("m3-usb/stage2-raw.bin", 7476, "33714d3201a7521858820f7a8b517516435dc329cacbfef5dd79f419d20465ec"),
 )
 M3_STAGE2_VERSION = b"m3-stage2-raw-20261216"
-R3_ASSETS = (
-    ("m3-usb/stage1.bin", 6516, "aade8d1fde6ecb6d931971ec3364590b6ddd0b6e9c8bb6247ff1471d70d96d22"),
-    ("a7r3-usb/stage2-flash.bin", 7532, "b0167a9f2876d638726bfa06b21bb62705854f9985a0f5f3aedca99baa395ea9"),
-)
-R3_STAGE2_VERSION = b"a7r3-stage2-flash-20261127"
 
 def profile(camera_model="ILCE-7M4"):
-    if camera_model == "ILCE-7RM3":
-        return dict(product="A7R3", stage1_serial="A7R3-fastboot", stage2_serial=b"A7R3-stage2",
-                    stage2_version=R3_STAGE2_VERSION, immutable_size=0x1970, assets=R3_ASSETS)
     if camera_model == "ILCE-7M3":
         return dict(product="A7R3", stage1_serial="A7R3-fastboot", stage2_serial=b"A7R3-stage2",
                     stage2_version=M3_STAGE2_VERSION, immutable_size=0x1970, assets=M3_ASSETS)
@@ -58,10 +48,6 @@ def profile(camera_model="ILCE-7M4"):
                 stage2_version=ARM32_STAGE2_VERSION, immutable_size=STAGE1_IMMUTABLE_SIZE, assets=ARM32_ASSETS)
 
 def pair_metadata(camera_model="ILCE-7M4") -> dict:
-    if camera_model == "ILCE-7RM3":
-        return {"payload_sha256": R3_ASSETS[0][2], "stage2_sha256": R3_ASSETS[1][2],
-                "payload_source": "https://github.com/Kevin2651486613/a7r3-toolkit/tree/bfe803a4072bb41874832a58dac7932f5c7b53e0/fastboot",
-                "hardware_tested": True, "rom_token_verified": True, "storage_payload_hardware_tested": True}
     if camera_model == "ILCE-7M3":
         return {"payload_sha256": M3_ASSETS[0][2], "stage2_sha256": M3_ASSETS[1][2],
                 "payload_source": "https://github.com/Kevin2651486613/a7r3-toolkit/tree/bfe803a4072bb41874832a58dac7932f5c7b53e0/fastboot",

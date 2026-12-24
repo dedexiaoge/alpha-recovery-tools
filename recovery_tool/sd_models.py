@@ -65,9 +65,6 @@ _MODELS = {model.id: model for model in (
 )}
 
 SUPPORTED_GUIDED_MODELS = tuple(_MODELS)
-# Full storage backup/restore models: the guided SD list plus the A7R3
-# (same CXD90045 ARM32 RAM route; it has no guided SD resources yet).
-SUPPORTED_STORAGE_MODELS = tuple(_MODELS) + ("ILCE-7RM3",)
 
 
 def get_sd_model(model: str) -> SDModel:

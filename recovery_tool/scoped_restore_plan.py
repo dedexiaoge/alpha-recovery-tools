@@ -190,12 +190,6 @@ def _fragment_plan(current_dir: Path, target_dir: Path, report: dict) -> dict:
     old_slots, new_slots = report["sdm2"]["old_slots"], report["sdm2"]["new_slots"]
     current_dec = comparison._decrypted_manifest(current_dir / "decrypted/manifest.json", old_slots)
     target_dec = comparison._decrypted_manifest(target_dir / "decrypted/manifest.json", new_slots)
-    # A7R3 (magic 82461.00) uses plaintext partition types 0/1/2, while A7M4
-    # (82462.00) uses encrypted partition types 4/5/6. Detect from the SDM2
-    # header so every plaintext A7R3 slot is flashable without a model hint.
-    with (current_dir / "nflasha.raw.bin").open("rb") as _stream:
-        _header = _stream.read(8)
-    _writable_types = (0, 1, 2) if _header == b"82461.00" else (4, 5, 6)
     partitions, skipped = [], []
     user = report["raw"]["nflasha"]
     if (not report["sdm2"]["mapping_same"] or not report["sdm2"]["header_sector_same"] or
@@ -223,7 +217,7 @@ def _fragment_plan(current_dir: Path, target_dir: Path, report: dict) -> dict:
                   "target_partition_missing" if target is None else
                   "live_partition_missing" if source is None else
                   "live_target_partition_size_differs" if source["bytes"] != target["bytes"] else
-                  "unsupported_or_changed_partition_type" if source["partition_type"] not in _writable_types or
+                  "unsupported_or_changed_partition_type" if source["partition_type"] not in (4, 5, 6) or
                   source["partition_type"] != target["partition_type"] else None)
         if reason:
             skipped.append({"name": name, "reason": reason,

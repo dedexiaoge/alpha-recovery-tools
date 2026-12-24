@@ -83,17 +83,11 @@ def handle(request: dict, backend: Backend | None = None):
         elif action == "connection_probe":
             result = backend.connection_probe(progress, **model_options)
         elif action == "connection_stability":
-            stability_options = dict(model_options)
-            if request.get("boot0"):
-                stability_options["boot0"] = request["boot0"]
             result = backend.connection_stability(request["stop_file"], progress,
-                                                  **stability_options)
+                                                  **model_options)
         elif action == "connection_enter_ram":
-            enter_options = dict(model_options)
-            if request.get("boot0"):
-                enter_options["boot0"] = request["boot0"]
             result = backend.connection_enter_ram(confirmed=request.get("confirmed") is True,
-                                                  progress=progress, **enter_options)
+                                                  progress=progress, **model_options)
         elif action == "stock_plan":
             result = backend.stock_plan(Path(request["job_dir"]), progress)
         elif action == "stock_run":
@@ -143,12 +137,8 @@ def handle(request: dict, backend: Backend | None = None):
             raise ValueError(f"unknown backend action: {action}")
         # The verified task result describes what was read or restored. Current
         # camera USB mode is reported separately after one durable exit intent.
-        # A7R3 keeps its RAM Fastboot session alive after an explicit entry
-        # (backup/restore consume the same session), so it never auto-reboots
-        # back to normal mode here.
-        a7r3 = request.get("camera_model") == "ILCE-7RM3"
         if type(backend) is Backend and not result.get("normal_return_handled") and (
-            (action == "connection_enter_ram" and not a7r3 and
+            (action == "connection_enter_ram" and
              result.get("data", {}).get("status") == "READY") or
             (action == "verify" and result.get("kind") == "full_backup" and
              result.get("status") == "VERIFIED") or

@@ -2,7 +2,7 @@
 
 English | [简体中文](README_zh.md)
 
-CamRecovery15 **v0.2.3** supports backup, restore, and recovery without a backup for the α7 III (A7M3 / ILCE-7M3), α7 IV (A7M4 / ILCE-7M4), and α7R V (ILCE-7RM5). The selected model determines how the app prepares the adapter and installs firmware. Backup and restore are also supported for the α7R III (A7R3 / ILCE-7RM3).
+CamRecovery15 **v0.2.2** supports backup, restore, and recovery without a backup for the α7 III (A7M3 / ILCE-7M3), α7 IV (A7M4 / ILCE-7M4), and α7R V (ILCE-7RM5). The selected model determines how the app prepares the adapter and installs firmware.
 
 Guided SD recovery is also available for the α1, α7S III, FX3, FX30, and FX6. These five models still await physical testing and do not support backup or restore from a saved state.
 
@@ -53,46 +53,9 @@ flowchart TD
     G --> H
 ```
 
-## A7R III (ILCE-7RM3) notes
-
-- **Supported scope**: backup (3 raw regions + 16 plaintext partitions) and restore write-back (fragment diff + readback verification) are verified on hardware. A7R III eMMC partitions are plaintext (SDM2 magic `82461.00`, byte-unit offsets, partition types 0/1/2), unlike the AES-XTS encrypted A7 IV partitions, so no key derivation is needed.
-- **Unlock value**: unique per camera, derived by the tools from the 8-byte `(V, C)` pair at `boot0` offset `0x200` satisfying `crc32(V || C) == 0xFFFFFFFF`. It is never hardcoded or written to disk. Select your own `boot0` backup on the connection and backup pages.
-
-### Getting boot0 for the first time
-
-There is a chicken-and-egg problem: BootROM injection needs the per-camera unlock value `V`, `V` lives in `boot0`, and `boot0` (`nflashaB0`) can only be read once fastboot is up — which requires injection. **The way out is a read-only USB service-mode (Senser) export that needs neither the Pico injector nor the unlock value:**
-
-1. Clone [a7r3-toolkit](https://github.com/Kevin2651486613/a7r3-toolkit) and install its dependencies: `pip install -r requirements.txt` (Python 3.10+).
-2. Set the camera USB connection mode to **Mass Storage** (`054C:0BFF`), power off, plug in a data USB cable, then power on.
-3. Open PowerShell **as Administrator** in `a7r3-toolkit\linux`:
-
-```powershell
-python -B .\host\a7r3_win_driver.py install-msc
-python -B .\host\a7r3_terminal_server.py --owner-authorized-exec --session-dir session\boot0 --idle-timeout 3600
-```
-
-4. Leave that window running and open a **second PowerShell** in the same directory to export only `nflashaB0` in one pass (4 MiB, `filecontrol` mode performs zero writes on the camera, takes tens of seconds):
-
-```powershell
-python -B .\host\a7r3_terminal_client.py --request-json '{"action":"raw-backup","mode":"filecontrol","passes":1,"regions":["nflashaB0"]}'
-python -B .\host\a7r3_terminal_client.py --request-json '{"action":"close"}'
-```
-
-5. The first command returns a JSON with `backup_dir`; `nflashaB0.read1.bin` inside it is the boot0 image. Select it on the connection and backup pages in Camera Recovery.
-6. Power off the camera, wait until the access lamp goes out, unplug USB, remove the battery for about 30 seconds, then restore the native USB driver:
-
-```powershell
-python -B .\host\a7r3_win_driver.py restore
-```
-
-> If the camera can already reach fastboot, `fastboot fetch nflashaB0 nflashaB0.bin` yields the same file. boot0 is per-camera private data: only export and keep your own camera's backup, and never share or upload it.
-- **Injection timing**: Fastboot enumerates roughly 36 seconds after injection; please wait patiently. Do not leave the session idle after check connection — the A7R III power MCU keepalive window is about 4 minutes, after which the camera returns to normal mode.
-- **cp-nor**: the A7R III three-region model has no separate `cp-nor` region; skipping it during restore is expected.
-- **Firmware source**: the RP2040 push-pull firmware and stage1/stage2 payloads come from [Kevin2651486613/a7r3-toolkit](https://github.com/Kevin2651486613/a7r3-toolkit) (GPLv3), pinned at bfe803a4072bb41874832a58dac7932f5c7b53e0. No firmware or per-camera backup is distributed as source in this repository.
-
 ## Source development
 
-This source baseline is **0.2.3**. The desktop frontends use a shared Python JSONL worker.
+This source baseline is **0.2.2**. The desktop frontends use a shared Python JSONL worker.
 
 - `native/CameraRecoveryApp.swift` — macOS SwiftUI frontend.
 - `windows/app/` — Windows Electron frontend.
