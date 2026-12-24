@@ -213,6 +213,15 @@ KINDS = {"board_install", "stock_sd_recovery", "full_backup", "scoped_restore",
 DEFAULT_PAYLOAD = (Path(__file__).resolve().parents[1] /
                    "ILCE-7M4-RE/payloads/fastboot/build/fastboot.bin")
 CONNECTION_PAYLOAD_SHA256 = "7eb58b1e6957c848c54cfaeb42dd12f7bd42ca1db74e628d579b966519c0015a"
+
+# A7R3 (ILCE-7RM3) stage1 payload for the Multi-port push-pull bridge. The
+# stage2 payload is loaded separately over USB (see A7R3_STAGE2_PAYLOAD).
+A7R3_DEFAULT_PAYLOAD = (Path(__file__).resolve().parents[1] /
+                        "ILCE-7RM3-RE/payloads/stage1/stage1.bin")
+A7R3_STAGE2_PAYLOAD = (Path(__file__).resolve().parents[1] /
+                       "ILCE-7RM3-RE/payloads/stage2/stage2-flash.bin")
+A7R3_CONNECTION_PAYLOAD_SHA256 = "aade8d1fde6ecb6d931971ec3364590b6ddd0b6e9c8bb6247ff1471d70d96d22"
+
 SD_READY_PLAN_DIGEST = hashlib.sha256(b"stock-sd-ready-user-confirmed-v1:ILCE-7M4:Sony-6.02").hexdigest()
 
 
@@ -480,6 +489,18 @@ class Backend:
             return self.transport_factory(camera_model=camera_model)
         return self.transport_factory()
 
+    def _restore_transport_factory(self, task: dict):
+        """A transport factory bound to the restore task's camera model.
+
+        The scoped-restore write path constructs transports via a bare
+        ``transport_factory()`` call, which defaults to A7M4; bind the model so
+        A7R3 restores select the correct Fastboot serial and flash protocol.
+        """
+        camera_model = task["inputs"].get("camera_model", "ILCE-7M4")
+        if self.transport_factory is FastbootTransport and camera_model != "ILCE-7M4":
+            return lambda: self.transport_factory(camera_model=camera_model)
+        return self.transport_factory
+
     def connection_probe(self, progress: Progress | None = None, *, camera_model="ILCE-7M4") -> dict:
         """Inspect control and DATA USB independently; never reset either device."""
         emit(progress, "control", "Checking RP2040 CDC or BOOTSEL")
@@ -498,9 +519,11 @@ class Backend:
                 control["port"] = ports[0]
                 try:
                     with Bridge(ports[0]) as bridge:
-                        response = bridge.ping()
+                        response = bridge.ping_a7r3() if camera_model == "ILCE-7RM3" else bridge.ping()
                     control["ping"] = response.decode("ascii", "replace")
-                    if response in board_install.KNOWN_PINGS:
+                    expected_pings = (board_install.A7R3_KNOWN_PINGS if camera_model == "ILCE-7RM3"
+                                      else board_install.KNOWN_PINGS)
+                    if response in expected_pings:
                         control.update(status="READY", message="RP2040 bridge PING verified")
                     else:
                         control.update(status="ERROR", message="RP2040 CDC returned an unknown PING")
@@ -565,7 +588,8 @@ class Backend:
                 "capability_verified": control["status"] == data["status"] == "READY"}
 
     def connection_enter_ram(self, *, confirmed: bool = False,
-                             progress: Progress | None = None, camera_model="ILCE-7M4") -> dict:
+                             progress: Progress | None = None, camera_model="ILCE-7M4",
+                             boot0: str | None = None) -> dict:
         """Explicitly enter RAM Fastboot with a verified control bridge.
 
         This can reset the camera. A normal connection check never calls it.
@@ -580,12 +604,20 @@ class Backend:
             return before
         if before["control"]["status"] != "READY" or before["data"]["status"] not in {"MSC", "NORMAL_USB", "UNAVAILABLE"}:
             return before
-        if not DEFAULT_PAYLOAD.is_file() or tx.digest(DEFAULT_PAYLOAD) != CONNECTION_PAYLOAD_SHA256:
+        is_a7r3 = camera_model == "ILCE-7RM3"
+        conn_payload = A7R3_DEFAULT_PAYLOAD if is_a7r3 else DEFAULT_PAYLOAD
+        conn_sha = A7R3_CONNECTION_PAYLOAD_SHA256 if is_a7r3 else CONNECTION_PAYLOAD_SHA256
+        if not conn_payload.is_file() or tx.digest(conn_payload) != conn_sha:
             return {**before, "status": "NO_WRITE", "capability_verified": False,
                     "summary": "Pinned RAM payload is missing or changed",
                     "next_action": "Use an intact local application package before trying again"}
+        if is_a7r3 and not boot0:
+            return {**before, "status": "NO_WRITE", "capability_verified": False,
+                    "summary": "A7R III RAM entry requires the owner's boot0 backup (nflashaB0.read1.bin) to derive the unlock token",
+                    "next_action": "Select the boot0 backup for this A7R III first"}
         try:
-            with self._transport({"inputs": {"camera_model": camera_model}, "payload_sha256": CONNECTION_PAYLOAD_SHA256},
+            with self._transport({"inputs": {"camera_model": camera_model, "boot0": boot0},
+                                  "payload_sha256": conn_sha},
                                  progress):
                 pass
         except Exception as exc:
@@ -630,7 +662,8 @@ class Backend:
             if len(ports) != 1:
                 raise RuntimeError("one RP2040 bridge port is required to enter RAM Fastboot")
             port = ports[0]
-        payload = _path(inputs.get("payload") or DEFAULT_PAYLOAD)
+        is_a7r3 = camera_model == "ILCE-7RM3"
+        payload = _path(inputs.get("payload") or (A7R3_DEFAULT_PAYLOAD if is_a7r3 else DEFAULT_PAYLOAD))
         expected = task.get("payload_sha256")
         if expected is not None and tx.digest(payload) != expected:
             raise RuntimeError("pinned RAM payload changed")
@@ -638,6 +671,61 @@ class Backend:
         trace = _BridgeDiagnostic(port, payload.read_bytes())
         uart_ready = None
         outcome = "bridge_incomplete"
+        if is_a7r3:
+            # A7R3 stage1 injection needs the per-camera BootROM unlock token,
+            # derived in-memory from the owner's boot0 backup (never logged).
+            from .bridge import extract_a7r3_token_from_boot0
+            boot0 = inputs.get("boot0")
+            if not boot0:
+                raise RuntimeError("A7R3 RAM entry requires inputs.boot0 (owner's nflashaB0 backup)")
+            token = extract_a7r3_token_from_boot0(_path(boot0))
+            stage2_blob = _path(A7R3_STAGE2_PAYLOAD).read_bytes()
+            try:
+                with Bridge(port) as bridge:
+                    bridge.boot_payload_a7r3(payload.read_bytes(), token,
+                                             on_stage=trace.stage, on_uart=trace.uart)
+                emit(progress, "bridge_upload", "A7R3 bridge replayed the SET_UNLOCK/MEM_WRITE/SET_ENTRY group")
+                # stage1 enumerates as Fastboot ~36 s after a successful
+                # injection; wait generously for the DATA USB enumeration.
+                deadline = time.monotonic() + 90
+                stage1 = None
+                while time.monotonic() < deadline:
+                    try:
+                        stage1 = self._camera_transport(camera_model)
+                        break
+                    except FastbootError as exc:
+                        if not tx._fragment_transport_unavailable(exc):
+                            raise
+                        time.sleep(0.5)
+                if stage1 is None:
+                    raise FastbootEnumerationUnavailable("A7R3 stage1 Fastboot did not enumerate within 90 s after injection")
+                emit(progress, "bridge", "A7R3 stage1 enumerated; loading stage2")
+                # Load stage2 over stage1 USB; the device re-enumerates with
+                # serial "A7R3-stage2" afterwards.
+                stage1.load_stage2_a7r3(stage2_blob)
+                stage1.close()
+                # Wait for the stage2 re-enumeration.
+                deadline = time.monotonic() + 60
+                while time.monotonic() < deadline:
+                    try:
+                        found = self._camera_transport(camera_model)
+                        if found.verify_product() == "A7R3":
+                            outcome = "fastboot_verified"
+                            return found
+                        found.close()
+                    except FastbootError as exc:
+                        if not tx._fragment_transport_unavailable(exc):
+                            raise
+                    time.sleep(0.5)
+                raise FastbootEnumerationUnavailable("A7R3 stage2 Fastboot did not enumerate after load")
+            except BaseException as exc:
+                outcome = type(exc).__name__
+                raise
+            finally:
+                receipt = trace.finish(marker=None, outcome=outcome)
+                emit(progress, "bridge_diagnostic",
+                     f"A7R3 bridge UART bytes={trace.uart_bytes}, result={outcome}; receipt={receipt}")
+            return found
         try:
             with Bridge(port) as bridge:
                 bridge.boot_payload(payload.read_bytes(), on_stage=trace.stage, on_uart=trace.uart)
@@ -701,8 +789,9 @@ class Backend:
             inputs["restore_profile"] = "capability"
         emit(progress, "prepare", f"Checking {kind} inputs")
         if kind == "board_install":
-            uf2 = _path(inputs.get("uf2") or board_install.default_uf2())
-            review = board_install.validate_uf2(uf2)
+            camera_model = inputs.get("camera_model", "ILCE-7M4")
+            uf2 = _path(inputs.get("uf2") or board_install.default_uf2(camera_model))
+            review = board_install.validate_uf2(uf2, camera_model)
             capability = True
             plan_digest = review["sha256"]
         elif kind == "stock_sd_recovery":
@@ -792,7 +881,9 @@ class Backend:
             capability = True
         output_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
         output_dir.chmod(0o700)
-        payload = _path(inputs.get("payload") or DEFAULT_PAYLOAD)
+        is_a7r3_payload = inputs.get("camera_model") == "ILCE-7RM3"
+        payload = _path(inputs.get("payload") or
+                        (A7R3_DEFAULT_PAYLOAD if is_a7r3_payload else DEFAULT_PAYLOAD))
         task = {"schema": "camera-task-v1", "kind": kind, "inputs": inputs,
                 "created_utc": datetime.now(timezone.utc).isoformat(),
                 "payload_sha256": tx.digest(payload) if payload.is_file() else None,
@@ -901,15 +992,9 @@ class Backend:
 
     def _stock_updater_validator(self, task: dict, stage: Path):
         manifest = json.loads((stage / "manifest.json").read_text())
-        profile = manifest["metadata"].get("settings_profile")
-        if profile in ("captured-live-6.02-or-6.04", "captured-live-ILCE-7RM5"):
-            baseline = _path(manifest["metadata"]["settings_baseline"])
-            expected_versions = None if profile == "captured-live-ILCE-7RM5" else ("6.02", "6.04")
-        else:
-            _, baseline = _validated_stock_sources(task["inputs"])
-            expected_versions = ("6.04",)
+        baseline = _path(manifest["metadata"]["settings_baseline"])
         if baseline is None:
-            raise ValueError("pinned settings baseline is required for Erlla recovery")
+            raise ValueError("pinned current settings baseline is required for SD initrd repair")
         baseline_bytes = baseline.read_bytes()
         baseline_sha = tx.digest(baseline)
 
@@ -918,7 +1003,7 @@ class Backend:
             transport.read_region("nflasha2", path)
             validate_settings(baseline_bytes, path.read_bytes(),
                               expected_sha=baseline_sha,
-                              expected_versions=expected_versions)
+                              expected_versions=None, allow_pending_update=True)
 
         return check
 
@@ -936,7 +1021,7 @@ class Backend:
             sectors = sum(end - start for start, end in manifest["regions"][0]["scope"])
             target_hash = manifest["regions"][0]["target_sha256"]
             return _result(job_dir, plan["status"],
-                           f"Erlla→OEM updater: target SHA-256 {target_hash}; "
+                           f"SD updater initrd repair: target SHA-256 {target_hash}; "
                            f"{sectors} changed sectors; no reboot in this stage",
                            "Apply pending updater sectors before stock trigger",
                            confirmation=plan["status"] == "READY",
@@ -970,10 +1055,12 @@ class Backend:
         live_hash = tx.digest(updater)
         try:
             environment = inspect_sd_environment(updater.read_bytes(), STOCK_PROFILE, **self._stock_model_options(task))
-        except StockRecoveryError:
+        except StockRecoveryError as exc:
             environment = None
+            emit(progress, "stock_environment_check",
+                 f"Stock initrd/checksum inspection failed; model={task['inputs'].get('camera_model', 'ILCE-7M4')}; cause={exc}")
         if environment is not None:
-            emit(progress, "stock", "Complete official Sony stock boot profile already present; updater unchanged",
+            emit(progress, "stock", f"Known stock initrd and checksums verified; model={environment['camera_model']}; initrd_sha256={environment['initrd_sha256']}; updater unchanged",
                  updater_environment=environment)
             return None
         source, baseline = _validated_stock_sources(task["inputs"])
@@ -1002,6 +1089,10 @@ class Backend:
                                f"Live updater cannot be reconstructed under reviewed profile: {exc}",
                                "Live updater is outside the reviewed recovery profile; keep the read-only evidence and stop",
                                plan_digest=task["plan_digest"])
+            emit(progress, "stock_initrd_repair",
+                 f"model={proof['camera_model']}; old_initrd_sha256={proof['old_initrd_sha256']}; "
+                 f"target_initrd_sha256={proof['target_initrd_sha256']}; "
+                 f"initrd_replaced={proof['initrd_replaced']}; checksum_repaired={proof['checksum_repaired']}")
             try:
                 if len(target_bytes) != UPDATER_SIZE:
                     raise ValueError(f"nflasha1 size mismatch: expected={UPDATER_SIZE} actual={len(target_bytes)}")
@@ -1012,29 +1103,27 @@ class Backend:
                                "Reconstructed updater failed stock verification; keep the read-only evidence and stop",
                                plan_digest=task["plan_digest"])
             if target_bytes == updater.read_bytes():
-                emit(progress, "stock", "Complete official Sony stock boot profile already present; updater unchanged")
+                emit(progress, "stock", "Known stock initrd and checksums verified; updater unchanged")
                 return None
             target = attempt_dir / "updater.target.bin"
             target.write_bytes(target_bytes)
             target.chmod(0o600)
-            profile = ("captured-live-ILCE-7RM5" if self._stock_model_options(task)
-                       else "captured-live-6.02-or-6.04")
+            profile = "captured-live-settings"
         settings_path = attempt_dir / "settings.bin"
         transport.read_region("nflasha2", settings_path)
         settings_bytes = settings_path.read_bytes()
-        if profile in ("captured-live-6.02-or-6.04", "captured-live-ILCE-7RM5"):
-            baseline = settings_path
-            validate_settings(settings_bytes, settings_bytes,
-                              expected_sha=tx.digest(settings_path),
-                              expected_versions=None if profile == "captured-live-ILCE-7RM5" else ("6.02", "6.04"))
-        else:
-            validate_settings(baseline.read_bytes(), settings_bytes)
+        # SD entry selection is the authority for the eventual MODE/MODE5
+        # target. During the preceding P1-only repair keep current P2 verbatim.
+        baseline = settings_path
+        profile = "captured-live-settings"
+        validate_settings(settings_bytes, settings_bytes, expected_sha=tx.digest(settings_path),
+                          expected_versions=None, allow_pending_update=True)
         tx.prepare(stage, kind="updater_restore",
                    regions=[{"name": "nflasha1", "original": updater, "target": target}],
                    identity=[{"region": "nflasha", "bytes": 512,
                               "sha256": tx.digest(sector0)}],
                    input_files=[baseline] + ([_path(task["inputs"]["dat"])] if task["inputs"].get("dat") else []),
-                   metadata={"parent": str(job_dir), "stage": "erlla-to-oem",
+                   metadata={"parent": str(job_dir), "stage": "sd-initrd-repair",
                              "settings_profile": profile,
                              "settings_baseline": str(baseline), "source_proof": proof})
         plan = tx.reconcile(stage, transport=transport,
@@ -1044,7 +1133,7 @@ class Backend:
         sectors = sum(end - start for start, end in manifest["regions"][0]["scope"])
         target_hash = manifest["regions"][0]["target_sha256"]
         return _result(job_dir, plan["status"],
-                       f"Erlla→OEM updater: target SHA-256 {target_hash}; "
+                       f"SD updater initrd repair: target SHA-256 {target_hash}; "
                        f"{sectors} changed sectors; no reboot in this stage",
                        "Apply updater stage; stock trigger follows verified readback",
                        confirmation=plan["status"] == "READY",
@@ -1290,12 +1379,14 @@ class Backend:
             tx.durable_json(policy_path, policy)
         probe_dir = job_dir / "session-probes"
         probe_dir.mkdir(exist_ok=True, mode=0o700)
+        idle_model = task["inputs"].get("camera_model", "ILCE-7M4")
 
         def probe() -> bool:
             path = probe_dir / f"sector0-{uuid4().hex}.bin"
             try:
-                with self.transport_factory() as transport:
-                    if transport.verify_product() != "ILCE-7M4":
+                with self._camera_transport(idle_model) as transport:
+                    expected_product = ("A7R3" if idle_model == "ILCE-7RM3" else "ILCE-7M4")
+                    if transport.verify_product() != expected_product:
                         raise ValueError("RAM Fastboot product changed")
                     if anchor is not None:
                         transport.read_region("nflasha", path, offset=0, length=512)
@@ -1430,7 +1521,11 @@ class Backend:
             skipped.append({"name":"cp-nor", "reason":
                             "native_rebuild_unsupported_profile" if nor["nor_status"] == "UNSUPPORTED"
                             else "native_rebuild_not_completed", "detail":nor.get("nor_skip_reason")})
-            if nor["nor_status"] in {"INCOMPLETE", "UNKNOWN"}:
+            if nor["nor_status"] == "WAIT_TIMEOUT":
+                result.update(status="INCOMPLETE",
+                              summary="eMMC restore verified; native NOR return timed out after five minutes; task blocker retired",
+                              next_action="Power off, disconnect all USB, remove battery for one minute, reconnect and check connections; start a new restore from the same backup")
+            elif nor["nor_status"] in {"INCOMPLETE", "UNKNOWN"}:
                 result.update(status="UNKNOWN_AFTER_WRITE" if nor["nor_status"] == "UNKNOWN" else "INCOMPLETE",
                               summary="eMMC restore verified; native NOR rebuild did not complete",
                               next_action="Review the saved native NOR receipt before another camera operation")
@@ -1528,12 +1623,13 @@ class Backend:
                 else:
                     emit(progress, "snapshot", "Capturing current eMMC regions twice; CP NOR is not read")
                 first_open = True
+                capture_model = task["inputs"].get("camera_model", "ILCE-7M4")
                 def capture_transport():
                     nonlocal first_open
                     if first_open:
                         first_open = False
                         return self._transport(task, progress)
-                    return self.transport_factory()
+                    return self._camera_transport(capture_model)
                 def guarded_capture_reentry():
                     emit(progress, "restore_reconnect", "Checking guarded RAM Fastboot reentry during restore capture")
                     return self._transport(task, progress)
@@ -1573,8 +1669,10 @@ class Backend:
                     probe = folder / f"capture-idle-{uuid4().hex}.bin"
                     try:
                         try:
-                            with self.transport_factory() as transport:
-                                if transport.verify_product() != "ILCE-7M4":
+                            with self._camera_transport(capture_model) as transport:
+                                expected_product = ("A7R3" if capture_model == "ILCE-7RM3"
+                                                    else "ILCE-7M4")
+                                if transport.verify_product() != expected_product:
                                     raise ValueError("capture RAM product changed")
                                 transport.read_region("nflasha", probe, offset=0, length=512)
                             if probe.read_bytes() != anchor:
@@ -1723,7 +1821,7 @@ class Backend:
                 with guarded_restore_transport(force_bridge=force_bridge):
                     pass
             state = tx.apply_with_reconnect(stage,
-                                            transport_factory=self.transport_factory,
+                                            transport_factory=self._restore_transport_factory(task),
                                             progress=progress,
                                             reconnect=guarded_restore_reentry,
                                             host_load=host_load,
@@ -1797,22 +1895,26 @@ class Backend:
                                    "Check camera screen and version; do not reenter RAM or resend reboot",
                                    plan_digest=task["plan_digest"], capability_verified=True)
             if kind == "board_install":
+                camera_model = task["inputs"].get("camera_model", "ILCE-7M4")
                 info = board_install.inspect(volume=_path(task["inputs"]["bootsel_volume"])
                                              if task["inputs"].get("bootsel_volume") else None,
-                                             port=task["inputs"].get("port"))
+                                             port=task["inputs"].get("port"),
+                                             camera_model=camera_model)
                 ports = info.get("ports", [])
                 if ports and info["bootsel"]:
                     return _result(job_dir, "NEEDS_USER_ACTION",
                                    "RP2040 runtime port and BOOTSEL volume both found",
                                    "Disconnect the other board or identify the intended device before installation",
                                    plan_digest=task["plan_digest"])
+                expected_pings = (board_install.A7R3_KNOWN_PINGS if camera_model == "ILCE-7RM3"
+                                  else board_install.KNOWN_PINGS)
                 if len(ports) == 1:
                     try:
                         with Bridge(ports[0]) as bridge:
-                            version = bridge.ping()
+                            version = bridge.ping_a7r3() if camera_model == "ILCE-7RM3" else bridge.ping()
                     except Exception:
                         version = None
-                    if version in board_install.KNOWN_PINGS:
+                    if version in expected_pings:
                         return _result(job_dir, "ALREADY_INSTALLED",
                                        "RP2040 bridge PING verified",
                                        "Board ready; no UF2 write needed",
@@ -1841,7 +1943,8 @@ class Backend:
             if kind == "full_backup":
                 with self._transport(task, progress) as transport:
                     sizes, unavailable = {}, {}
-                    for name in snapshot.REGIONS:
+                    camera_model = task["inputs"].get("camera_model", "ILCE-7M4")
+                    for name in snapshot.regions_for(camera_model):
                         try:
                             size = transport.region_size(name)
                             if type(size) is not int or size <= 0 or size % 512:
@@ -1927,12 +2030,14 @@ class Backend:
                                "Keep diagnostic plan for independent review",
                                plan_digest=task["plan_digest"])
             if kind == "board_install":
+                camera_model = task["inputs"].get("camera_model", "ILCE-7M4")
                 result = board_install.install(uf2=_path(task["inputs"].get("uf2") or
-                                                         board_install.default_uf2()),
+                                                         board_install.default_uf2(camera_model)),
                                                volume=_path(task["inputs"]["bootsel_volume"])
                                                if task["inputs"].get("bootsel_volume") else None,
                                                port=task["inputs"].get("port"),
-                                               evidence_dir=job_dir)
+                                               evidence_dir=job_dir,
+                                               camera_model=camera_model)
                 return _result(job_dir, "VERIFIED", result["status"], "Board ready",
                                plan_digest=task["plan_digest"], capability_verified=True,
                                control_ping_verified=True)
@@ -1961,7 +2066,7 @@ class Backend:
                                          for rows in passes.values())
                     if saved.get("status") != "VERIFIED" and (saved.get("reads") or saved_segments):
                         try:
-                            with self.transport_factory() as transport:
+                            with self._camera_transport(camera_model) as transport:
                                 snapshot._verify_resume_identity(transport, folder, saved)
                         except snapshot.BackupAnchorMismatch as exc:
                             item = exc.evidence
@@ -1972,11 +2077,16 @@ class Backend:
                             snapshot.save(receipt_path, saved)
                             raise failure from exc
                         emit(progress, "backup_anchor_verified", "Saved and live backup anchors match")
+                capture_camera_model = task["inputs"].get("camera_model", "ILCE-7M4")
+                capture_factory = (self.transport_factory
+                                   if capture_camera_model == "ILCE-7M4"
+                                   else (lambda: self.transport_factory(camera_model=capture_camera_model)))
                 backup_receipt = snapshot.capture(
-                    folder, transport_factory=self.transport_factory, auto_retry_usb=True,
+                    folder, transport_factory=capture_factory, auto_retry_usb=True,
                     progress=progress, reentry_factory=guarded_reentry,
-                    backup_fastboot_state=inspect_fastboot if self.backup_fastboot_state else None)
-                decrypted = decrypt_snapshot.decrypt(job_dir / "snapshot")
+                    backup_fastboot_state=inspect_fastboot if self.backup_fastboot_state else None,
+                    camera_model=capture_camera_model)
+                decrypted = decrypt_snapshot.decrypt(job_dir / "snapshot", camera_model=capture_camera_model)
                 result = _backup_verified_result(job_dir, backup_receipt, decrypted)
                 result.update(backup_retry_used=backup_receipt.get("retry_consecutive_used", 0),
                               backup_retry_total=len(backup_receipt.get("retry_events", [])),
@@ -2179,8 +2289,9 @@ class Backend:
             return self.reconcile(job_dir, progress)
         if kind == "full_backup":
             folder = job_dir / "snapshot"
+            camera_model = task["inputs"].get("camera_model", "ILCE-7M4")
             try:
-                decrypt_snapshot.verify_snapshot(folder)
+                decrypt_snapshot.verify_snapshot(folder, camera_model=camera_model)
             except (OSError, ValueError, KeyError, RuntimeError) as exc:
                 return _result(job_dir, "INCOMPLETE", str(exc),
                                "Resume capture after reconnect")

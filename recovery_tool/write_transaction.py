@@ -303,6 +303,11 @@ def _write_response(transport: FastbootTransport, name: str, payload: bytes, sec
         require(transport.backend.write(chunk, 3500) == len(chunk), "short download write")
     transport._reply()
     transport._send(f"flash:{name}")
+    if getattr(transport, "camera_model", "ILCE-7M4") == "ILCE-7RM3":
+        # A7R3 stage2 answers a bare OKAY after flash (no INFO sector count);
+        # _reply() already raises on FAIL.
+        transport._reply()
+        return
     expected = f"wrote {sectors} sectors to {name}".encode()
     count_seen = False
     for _ in range(128):
@@ -578,7 +583,9 @@ def _apply_fragment_mode(job_dir: Path, manifest: dict, state: dict, *,
         state["epoch"] = 1
         durable_json(job_dir / "journal.json", state)
     with transport_factory() as transport:
-        require(transport.verify_product() == "ILCE-7M4",
+        expected_product = ("A7R3" if getattr(transport, "camera_model", "ILCE-7M4") == "ILCE-7RM3"
+                            else "ILCE-7M4")
+        require(transport.verify_product() == expected_product,
                 "unexpected fragment restore Fastboot product")
         _identity(transport, manifest["identity"], job_dir)
         if validator is not None:

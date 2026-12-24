@@ -1,4 +1,4 @@
-"""Read-only USB Fastboot transport for David's ILCE-7M4 RAM payload."""
+"""Read-only USB Fastboot transport for RAM payloads (ILCE-7M4 and ILCE-7RM3)."""
 
 from __future__ import annotations
 
@@ -14,14 +14,30 @@ import sys
 VID, PID = 0x18D1, 0x4EE0
 PRODUCT = "ILCE-7M4"
 SERIAL = "ILCE7M4-fastboot"
+
+# A7R3 (ILCE-7RM3) stage2 fastboot identity, per a7r3-toolkit prebuilt manifest.
+A7R3_PRODUCT = "A7R3"
+A7R3_SERIAL = "A7R3-stage2"
+A7R3_BUILD_ID = "a7r3-stage2-flash-20261127"
+A7R3_REGIONS = ("nflashaB0", "nflashaB1", "nflasha")
+# stage1 (serial-boot injection) identity — enumerated before stage2 is loaded.
+A7R3_STAGE1_PRODUCT = "ILCE-7RM3"
+A7R3_STAGE1_SERIAL = "A7R3-fastboot"
+A7R3_STAGE1_VERSION = "0.4"
+A7R3_STAGE2_LOAD_ADDR = 0xFE300000
+
 TIMEOUT_MS = 3500
 REGIONS = {"nflashaB0", "nflashaB1", "nflasha", "cp-nor"}
 SONY_VID, SONY_NORMAL_PID = 0x054C, 0x0DA5
+SONY_A7R3_MSC_PID = 0x0BFF
 SD_CAMERA_MODELS = (PRODUCT, "ILCE-7RM5")
 
 
 def fastboot_products(camera_model: str = PRODUCT) -> tuple[str, ...]:
-    """The shared RAM payload can retain its original M4 product identifier."""
+    """The RAM payload product identifier(s) a camera model may report."""
+    if camera_model == "ILCE-7RM3":
+        # stage1 reports "ILCE-7RM3", stage2 reports "A7R3".
+        return (A7R3_PRODUCT, A7R3_STAGE1_PRODUCT)
     if camera_model not in SD_CAMERA_MODELS:
         raise ValueError(f"Unsupported RAM Fastboot camera model: {camera_model!r}")
     return (PRODUCT,) if camera_model == PRODUCT else (PRODUCT, camera_model)
@@ -64,6 +80,9 @@ def observe_normal_camera_usb(camera_model: str = PRODUCT) -> dict | None:
     filters = {"idVendor": SONY_VID}
     if camera_model == PRODUCT:
         filters["idProduct"] = SONY_NORMAL_PID
+    elif camera_model == "ILCE-7RM3":
+        # A7R3 service/MSC mode enumerates with this PID (per a7r3-toolkit).
+        filters["idProduct"] = SONY_A7R3_MSC_PID
     matches = list(usb.core.find(find_all=True, backend=backend, **filters) or [])
     if not matches:
         return None
@@ -76,7 +95,9 @@ def observe_normal_camera_usb(camera_model: str = PRODUCT) -> dict | None:
             "interface_classes": interfaces}
 
 
-def valid_region(region: str) -> bool:
+def valid_region(region: str, camera_model: str = PRODUCT) -> bool:
+    if camera_model == "ILCE-7RM3":
+        return region in A7R3_REGIONS or re.fullmatch(r"nflasha[1-9][0-9]*", region) is not None
     return region in REGIONS or re.fullmatch(r"nflasha[1-9][0-9]*", region) is not None
 
 
@@ -246,7 +267,13 @@ class FastbootTransport:
                  camera_model: str = PRODUCT):
         self.camera_model = camera_model
         self.expected_products = fastboot_products(camera_model)
-        serials = ((SERIAL, "ILCE7RM5-fastboot") if camera_model == "ILCE-7RM5" else SERIAL)
+        if camera_model == "ILCE-7RM3":
+            # Accept both stage1 ("A7R3-fastboot") and stage2 ("A7R3-stage2")
+            # serials so the same transport can attach before and after the
+            # stage2 handoff.
+            serials = (A7R3_SERIAL, A7R3_STAGE1_SERIAL)
+        else:
+            serials = ((SERIAL, "ILCE7RM5-fastboot") if camera_model == "ILCE-7RM5" else SERIAL)
         self.backend = backend if backend is not None else UsbBackend(serial=serials)
         self._verified = False
         if require_product:
@@ -312,10 +339,35 @@ class FastbootTransport:
 
     def command(self, command: str) -> bytes:
         if not (command.startswith("getvar:") or command.startswith("oem partition dump ")
-                or command.startswith("oem cetus dumpnor:") or command == "upload"):
+                or command.startswith("oem cetus dumpnor:") or command == "upload"
+                or command.startswith("fetch:") or command.startswith("oem partition")):
             raise ValueError("read-only transport refuses this Fastboot command")
         self._send(command)
         return self._reply()[1]
+
+    def load_stage2_a7r3(self, blob: bytes) -> None:
+        """Load and jump to A7R3 stage2 over an enumerated stage1 Fastboot.
+
+        Follows a7r3-toolkit ``bootstrap.py``: download the stage2 binary into
+        the stage1 RAM staging buffer, then ``oem load``/``oem call`` into it.
+        After this the device re-enumerates with serial ``A7R3-stage2``.
+        """
+        if not blob or len(blob) > 0x10000:
+            raise FastbootError("A7R3 stage2 blob is empty or exceeds 64 KiB window")
+        self._send(f"download:{len(blob):08x}")
+        tag, value = self._reply((b"DATA",))
+        if tag != b"DATA" or value != f"{len(blob):08x}".encode("ascii"):
+            raise FastbootError(f"A7R3 stage2 download handshake failed: {tag!r} {value!r}")
+        chunk = 4096
+        for offset in range(0, len(blob), chunk):
+            data = blob[offset:offset + chunk]
+            if self.backend.write(data, TIMEOUT_MS) != len(data):
+                raise FastbootError("short A7R3 stage2 download write")
+        self._reply()  # OKAY after download completes
+        self._send(f"oem load:{A7R3_STAGE2_LOAD_ADDR:08x}")
+        self._reply()
+        self._send(f"oem call:{A7R3_STAGE2_LOAD_ADDR | 1:08x}")
+        # stage2 jumps immediately; the device may re-enumerate without replying.
 
     def verify_product(self) -> str:
         name = self.command("getvar:product").decode("ascii", "strict")
@@ -329,7 +381,7 @@ class FastbootTransport:
     def region_size(self, region: str) -> int:
         if not self._verified:
             self.verify_product()
-        if not valid_region(region):
+        if not valid_region(region, self.camera_model):
             raise ValueError(f"unsupported region {region!r}")
         if region == "cp-nor":
             return 64 * 1024 * 1024
@@ -356,6 +408,8 @@ class FastbootTransport:
         partial = output.with_name(output.name + ".partial")
         if output.exists() or partial.exists():
             raise FileExistsError(f"output or incomplete capture already exists: {output}")
+        if self.camera_model == "ILCE-7RM3":
+            return self._read_region_a7r3(region, output, offset, length)
         if region == "cp-nor":
             command = f"oem cetus dumpnor:{offset:x}:{length:x}"
             chunk_size = 4096
@@ -397,6 +451,51 @@ class FastbootTransport:
                 os.fsync(stream.fileno())
             except OSError as exc:
                 raise DestinationIOError(exc.errno, f"backup destination flush failed at {partial}: {exc}") from exc
+        try:
+            partial.replace(output)
+        except OSError as exc:
+            raise DestinationIOError(exc.errno, f"backup destination rename failed at {output}: {exc}") from exc
+        return length
+
+    def _read_region_a7r3(self, region: str, output: Path, offset: int, length: int) -> int:
+        """Read an A7R3 region via the stage2 ``fetch:<name>:<off>:<size>`` command.
+
+        A7R3 stage2 answers ``DATA<8 hex byte count>`` followed by the raw bytes
+        and a final ``OKAY``. Offsets and sizes are byte-oriented (not sectors),
+        and there is no ``cp-nor`` concept on A7R3.
+        """
+        partial = output.with_name(output.name + ".partial")
+        chunk_size = 0x8000  # 32 KiB, stage2 up_buf size in fb.c
+        # stage2 answers "DATA<8 hex byte count>" then the raw bytes then OKAY.
+        # Do NOT use command() here — it waits for OKAY, but fetch replies DATA.
+        self._send(f"fetch:{region}:{offset:x}:{length:x}")
+        tag, value = self._reply((b"DATA",))
+        if not re.fullmatch(rb"[0-9a-fA-F]{8}", value) or int(value, 16) != length:
+            raise FastbootError("A7R3 fetch DATA length differs from requested read")
+        remaining = length
+        with partial.open("xb") as stream:
+            try:
+                while remaining:
+                    want = min(remaining, chunk_size)
+                    data = self.backend.read(want, TIMEOUT_MS)
+                    if not data or len(data) > want:
+                        raise FastbootError(f"invalid A7R3 data chunk at offset {length - remaining}")
+                    stream.write(data)
+                    remaining -= len(data)
+                stream.flush()
+                os.fsync(stream.fileno())
+            except OSError as exc:
+                if isinstance(exc, DestinationIOError):
+                    raise
+                raise USBReadError(f"A7R3 USB bulk read failed for {region}: {exc}",
+                                   exc, stage="usb_bulk_read") from exc
+            except FastbootError:
+                raise
+        try:
+            self._reply()  # final OKAY
+        except OSError as exc:
+            raise USBReadError(f"A7R3 USB fetch completion failed for {region}: {exc}",
+                               exc, stage="usb_completion") from exc
         try:
             partial.replace(output)
         except OSError as exc:

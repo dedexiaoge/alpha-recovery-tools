@@ -1,4 +1,12 @@
-"""RP2040 uart_boot bridge protocol. No camera action occurs on import/discovery."""
+"""RP2040 uart_boot bridge protocol. No camera action occurs on import/discovery.
+
+Supports two camera generations over the same CDC command/event framing:
+  * ILCE-7M4  (CXD90057): David's uart_boot firmware, ``uart_boot 1/2`` ping.
+  * ILCE-7RM3 (CXD90045): a7r3-toolkit push-pull firmware, ``zve10_uart_pp 16``
+    ping, Multi-port wiring (GP28=TX / GP27=RST / GP29=RX), and the
+    SET_UNLOCK/MEM_WRITE/SET_ENTRY BootROM record sequence with a per-camera
+    unlock token read from the owner's boot0 backup (never hardcoded).
+"""
 
 from __future__ import annotations
 
@@ -8,11 +16,43 @@ import time
 import zlib
 from pathlib import Path
 
+# David's ILCE-7M4 uart_boot firmware pings.
 VERSIONS = {b"uart_boot 1", b"uart_boot 2"}
+
+# a7r3-toolkit ILCE-7RM3 push-pull firmware pings (pp16 is the Multi-port build;
+# od15 is retained for completeness on USB-C D-/D+ routes).
+A7R3_VERSIONS = {b"zve10_uart_pp 16", b"zve10_uart_od 15"}
+
+# CXD90045 BootROM serial-boot record types (differ from David's M4 sequence).
+A7R3_SET_UNLOCK = 0x0000
+A7R3_MEM_WRITE = 0x0001
+A7R3_SET_ENTRY = 0xFFFF
+A7R3_LOAD_ADDR = 0xFE020000
+A7R3_ENTRY = 0xFE020001
+# ROM record limit is 4086 payload bytes; 4084 keeps every MEM_WRITE word-aligned.
+A7R3_CHUNK = 4084
+
 LOAD_ADDR = 0xFE020000
 MAX_RECORD_PAYLOAD = 512
 RECORD_GAP = 0.0144
 TRANSMIT_START = 0.5
+
+
+def extract_a7r3_token_from_boot0(boot0_path: Path) -> int:
+    """Read (V, C) from an A7R3 boot0 backup at +0x200 and return the unlock V.
+
+    The BootROM requires ``crc32(V || C) == 0xFFFFFFFF``; V is the low 32-bit
+    word. Neither V nor C is printed or written to disk by this function.
+    """
+    path = Path(boot0_path)
+    with path.open("rb") as handle:
+        handle.seek(0x200)
+        raw = handle.read(8)
+    if len(raw) != 8:
+        raise ValueError(f"boot0 image too short to contain token at +0x200: {path}")
+    if (zlib.crc32(raw) & 0xFFFFFFFF) != 0xFFFFFFFF:
+        raise ValueError(f"boot0+0x200 failed BootROM crc32(V || C) == 0xFFFFFFFF check: {path}")
+    return struct.unpack_from("<I", raw, 0)[0]
 
 
 class BridgeError(RuntimeError):
@@ -56,6 +96,27 @@ def boot_records(payload: bytes, addr: int = LOAD_ADDR, entry: int | None = None
     yield record(0xFFFF, addr if entry is None else entry)
     yield record(0, unlock_code)
     yield record(0x0123, 0)
+
+
+def a7r3_boot_records(payload: bytes, token: int) -> list[bytes]:
+    """Yield the CXD90045 (A7R3) BootROM records for a payload + unlock token.
+
+    Group must open and close with the same type; ``SET_UNLOCK`` is used at both
+    ends so flag0 survives group closure (a ``marker(0x0123)`` would drop it).
+    """
+    if not payload:
+        raise ValueError("empty payload")
+    if not 0 <= token <= 0xFFFFFFFF:
+        raise ValueError("token must be uint32")
+    out = [record(A7R3_SET_UNLOCK, token)]
+    off = 0
+    while off < len(payload):
+        chunk = payload[off:off + A7R3_CHUNK]
+        out.append(record(A7R3_MEM_WRITE, A7R3_LOAD_ADDR + off, chunk))
+        off += len(chunk)
+    out.append(record(A7R3_SET_ENTRY, A7R3_ENTRY))
+    out.append(record(A7R3_SET_UNLOCK, token))
+    return out
 
 
 class Bridge:
@@ -126,6 +187,14 @@ class Bridge:
             raise BridgeError(f"unexpected bridge firmware version: {version!r}")
         return version
 
+    def ping_a7r3(self, on_uart=None) -> bytes:
+        """Ping an A7R3 push-pull bridge; accept only the a7r3-toolkit versions."""
+        self.send(1)
+        version = self.ack(on_uart=on_uart)
+        if version not in A7R3_VERSIONS:
+            raise BridgeError(f"unexpected A7R3 bridge firmware version: {version!r}")
+        return version
+
     def reset(self, on_uart=None):
         self.send(2)
         self.ack(on_uart=on_uart)
@@ -166,6 +235,56 @@ class Bridge:
                     on_stage("record_ack", b"")
                 if index + 1 < len(records):
                     sleep(RECORD_GAP)
+        finally:
+            self.carrier(False, on_uart=on_uart)
+            if on_stage is not None:
+                on_stage("carrier_off_ack", b"")
+
+    def boot_payload_a7r3(self, payload: bytes, token: int, *, duration: float = 6.0,
+                          record_gap: float = 0.0144, group_gap: float = 0.05,
+                          reset: bool = True, reset_delay: float = 0.1,
+                          sleep=time.sleep, on_stage=None, on_uart=None, on_group=None):
+        """Reset an A7R3 and replay the SET_UNLOCK/MEM_WRITE/SET_ENTRY group.
+
+        The A7R3 push-pull firmware disables the UART echo channel (CMD_BAUD and
+        CMD_UART both answer ``UART disabled``), so there is no ``wait_uart``
+        handshake here: success is observed by the camera enumerating as Fastboot
+        (VID 18D1/PID 4EE0) after the group replay. ``on_group``, if given, is
+        called after every replayed group so the caller can poll for Fastboot
+        enumeration and stop early.
+        """
+        version = self.ping_a7r3(on_uart=on_uart)
+        if on_stage is not None:
+            on_stage("ping_ack", version)
+        records = a7r3_boot_records(payload, token)
+        if on_stage is not None:
+            on_stage("records", str(len(records)).encode())
+        self.carrier(True, on_uart=on_uart)
+        if on_stage is not None:
+            on_stage("carrier_on_ack", b"")
+        try:
+            if reset:
+                self.reset(on_uart=on_uart)
+                if on_stage is not None:
+                    on_stage("reset_ack", b"")
+                sleep(reset_delay)
+            # Replay the whole group for the duration to cover the camera's
+            # post-power-on receive window; a single send easily misses it.
+            deadline = time.monotonic() + duration
+            groups = 0
+            while time.monotonic() < deadline:
+                for index, item in enumerate(records):
+                    self.blob(item, on_uart=on_uart)
+                    if on_stage is not None:
+                        on_stage("record_ack", b"")
+                    if index + 1 < len(records):
+                        sleep(record_gap)
+                groups += 1
+                if on_group is not None and on_group():
+                    break
+                sleep(group_gap)
+            if on_stage is not None:
+                on_stage("groups", str(groups).encode())
         finally:
             self.carrier(False, on_uart=on_uart)
             if on_stage is not None:
