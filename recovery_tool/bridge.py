@@ -9,6 +9,10 @@ import zlib
 from pathlib import Path
 
 VERSIONS = {b"uart_boot 1", b"uart_boot 2"}
+ARM32_SENDER = b"zve10_uart_od 15"
+M3_SENDER = b"zve10_uart_pp 16"
+# Candidate from the upstream ZV-E10 EXBL header. Unverified on ILCE-7M3.
+ARM32_ROM_TOKEN = 0x8CB102DC
 LOAD_ADDR = 0xFE020000
 MAX_RECORD_PAYLOAD = 512
 RECORD_GAP = 0.0144
@@ -56,6 +60,17 @@ def boot_records(payload: bytes, addr: int = LOAD_ADDR, entry: int | None = None
     yield record(0xFFFF, addr if entry is None else entry)
     yield record(0, unlock_code)
     yield record(0x0123, 0)
+
+
+def arm32_records(stage1: bytes):
+    """Thumb entry, aligned chunks and matching opening/closing ROM records."""
+    if not stage1 or len(stage1) > 8192:
+        raise ValueError("invalid ARM32 first-stage length")
+    yield record(0, ARM32_ROM_TOKEN)
+    for offset in range(0, len(stage1), 4084):
+        yield record(1, LOAD_ADDR + offset, stage1[offset:offset + 4084])
+    yield record(0xFFFF, LOAD_ADDR | 1)
+    yield record(0, ARM32_ROM_TOKEN)
 
 
 class Bridge:
@@ -119,10 +134,10 @@ class Bridge:
                 continue
             raise BridgeError(f"unexpected bridge event 0x{kind:02x}")
 
-    def ping(self, on_uart=None) -> bytes:
+    def ping(self, on_uart=None, *, arm32=False) -> bytes:
         self.send(1)
         version = self.ack(on_uart=on_uart)
-        if version not in VERSIONS:
+        if version not in VERSIONS and not (arm32 and version in (ARM32_SENDER, M3_SENDER)):
             raise BridgeError(f"unexpected bridge firmware version: {version!r}")
         return version
 
@@ -170,6 +185,49 @@ class Bridge:
             self.carrier(False, on_uart=on_uart)
             if on_stage is not None:
                 on_stage("carrier_off_ack", b"")
+
+    def _check_idle(self, *, push_pull=False):
+        self.send(9)
+        status = self.ack()
+        # v15 reports mode, GPIO function, level, pulls, drive and pending TX.
+        if len(status) != 7 or status[:2] != b"\0\x05" or any(status[3:]):
+            raise BridgeError("ARM32 bridge is not idle with open-drain output")
+
+    def boot_arm32(self, stage1: bytes, *, camera_model="ILCE-7M4", on_stage=None, sleep=time.sleep,
+                   monotonic=time.monotonic):
+        """One reset and a bounded series of complete groups, then release TX.
+
+        Neither the upstream stage1 nor its open-drain sender supplies the
+        ARM64 UART ready line. The host checks the actual running code by USB.
+        """
+        records = tuple(arm32_records(stage1))
+        report = on_stage or (lambda name, data: None)
+        version = self.ping(arm32=True)
+        if camera_model == "ILCE-7M3" and version != M3_SENDER:
+            raise BridgeError("M3 RAM entry requires the PP16 Multi adapter firmware")
+        report("ping_ack", version)
+        if version in (ARM32_SENDER, M3_SENDER):
+            self._check_idle()
+        try:
+            self.carrier(True)
+            report("carrier_on_ack", b"")
+            self.reset()
+            report("reset_ack", b"")
+            sleep(0.1)
+            deadline = monotonic() + (6 if camera_model == "ILCE-7M3" else 15)
+            while True:
+                for item in records:
+                    self.blob(item)
+                    report("record_ack", b"")
+                    sleep(RECORD_GAP if camera_model == "ILCE-7M3" else 0.002)
+                if monotonic() >= deadline:
+                    break
+                sleep(0.05)
+        finally:
+            self.carrier(False)
+            report("carrier_off_ack", b"")
+        if version in (ARM32_SENDER, M3_SENDER):
+            self._check_idle()
 
     def wait_uart(self, needle: bytes, timeout: float, on_uart=None) -> bool:
         if not needle or timeout <= 0:

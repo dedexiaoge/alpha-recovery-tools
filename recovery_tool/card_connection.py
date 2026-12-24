@@ -153,7 +153,8 @@ def _blocking_tasks(task_root: Path) -> list[dict]:
         if native_wait_timeout_retired(task_dir):
             continue
         try:
-            kind = json.loads((task_dir / "task.json").read_text())["kind"]
+            task = json.loads((task_dir / "task.json").read_text())
+            kind = task["kind"]
         except (OSError, ValueError, KeyError):
             blocked.append({"job_dir": str(task_dir), "reason": "unreadable task index"})
             continue
@@ -177,6 +178,11 @@ def _blocking_tasks(task_root: Path) -> list[dict]:
                 continue
             status = state.get("status")
             if state.get("reboot_may_have_occurred"):
+                if kind == "stock_sd_recovery" and task.get("inputs", {}).get("camera_model") == "ILCE-7M3":
+                    from .m3_recovery import transfer_complete
+                    if relative != "journal.json" or status != "REBOOT_ACKNOWLEDGED" or not transfer_complete(task_dir):
+                        blocked.append({"job_dir": str(task_dir), "reason": "USB update outcome unconfirmed"})
+                    continue
                 completed = task_dir / "camera-update-complete.json"
                 failed = task_dir / "camera-update-failed.json"
                 try:
@@ -285,6 +291,7 @@ def confirm_stock_update_complete(job_dir: Path, *, confirmed: bool) -> dict:
     state_path = job_dir / "journal.json"
     state = json.loads(state_path.read_text())
     if (task.get("kind") != "stock_sd_recovery" or
+            task.get("inputs", {}).get("camera_model") == "ILCE-7M3" or
             state.get("status") != "REBOOT_ACKNOWLEDGED" or
             state.get("reboot_may_have_occurred") is not True):
         raise ValueError("Stock update reboot has not been acknowledged for this task")
@@ -309,6 +316,7 @@ def confirm_stock_update_failed(job_dir: Path, *, confirmed: bool, reason: str) 
     state_path = job_dir / "journal.json"
     state = json.loads(state_path.read_text())
     if (task.get("kind") != "stock_sd_recovery" or
+            task.get("inputs", {}).get("camera_model") == "ILCE-7M3" or
             state.get("status") != "REBOOT_ACKNOWLEDGED" or
             state.get("reboot_may_have_occurred") is not True or
             not state.get("last_verified_utc")):

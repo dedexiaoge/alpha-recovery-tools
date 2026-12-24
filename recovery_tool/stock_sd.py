@@ -57,9 +57,11 @@ def all_files(fs):
     return files
 
 
-def make_trigger(original):
-    """Normalize the SD target directly, preserving unrelated files and allocation."""
-    require(len(original) == SETTINGS_SIZE, 'SETTINGS_SIZE', 'Settings size differs from the verified A7M4 layout')
+def make_trigger(original, *, expected_size=None):
+    """Normalize SD flags within an explicitly selected settings partition size."""
+    size = SETTINGS_SIZE if expected_size is None else expected_size
+    require(type(size) is int and size >= 512 and size % 512 == 0 and len(original) == size,
+            'SETTINGS_SIZE', 'Settings size differs from the selected partition layout')
     fs = Fat(original)
     before_files = all_files(fs)
     dat4_entry, cluster, size, _ = fs.locate('updater/dat4')

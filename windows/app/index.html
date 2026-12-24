@@ -4,25 +4,28 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src 'none'">
-  <title>Camera Recovery</title>
+  <title>CamRecovery15</title>
   <link rel="stylesheet" href="style.css">
 </head>
 <body>
   <div class="shell">
-    <header class="app-header"><strong>ILCE-7M4 恢复工具 <span id="appVersion"></span></strong><button id="languageButton">Language / 语言</button></header>
+    <header class="app-header"><strong>CamRecovery15 <span id="appVersion"></span></strong><button id="languageButton">Language / 语言</button></header>
+      <div class="camera-model-bar"><label>相机型号 <select id="sdModel"></select></label><span>所有操作使用此机型；选择备份时会读取备份中的机型。</span></div>
       <nav aria-label="任务">
         <button class="nav active" data-page="board">准备 Multi 转接头</button>
         <button class="nav" data-page="prepareCamera">准备相机</button>
         <button class="nav" data-page="connection">检查连接</button>
-        <button class="nav" data-page="stock">从 SD 卡恢复原厂</button>
+        <button class="nav" data-page="stock">无备份恢复</button>
         <button class="nav" data-page="backup">备份相机</button>
         <button class="nav" data-page="restore">恢复已保存状态</button>
       </nav>    <main>
+      <p id="storageModelNotice" class="result"></p>
       <h1 id="pageTitle" hidden>准备 Multi 转接头</h1><span id="platformNotice" hidden></span>
       <section class="page active" id="board">
-        <div class="card"><h2>使用前准备</h2><img class="wiring" data-artwork="compact-prep" src="artwork/compact-prep.png" alt="只将 USB 1 RP2040 接到电脑，Multi 和 USB 2 暂不连接"><p>只把 RP2040 的 USB 1 接到电脑，先点击“检查转接头”。</p>
+        <div class="card"><details class="hardware-requirements" open><summary>硬件推荐（CamBridge15）</summary><img class="adapter-product" src="artwork/cambridge15-product.png" alt="CamBridge15" width="1280" height="450"></details><div class="setup-heading">连接示意图</div><img class="wiring" data-artwork="compact-prep" src="artwork/compact-prep.png" alt="只将 USB 1 RP2040 接到电脑，Multi 和 USB 2 暂不连接"><p>只把 RP2040 的 USB 1 接到电脑，先点击“检查转接头”。</p>
           <div class="actions"><button class="primary" id="checkBoard">检查转接头</button><button id="installBoard" disabled hidden>安装配套程序</button></div>
-          <p id="bootSteps" hidden>请断开 RP2040（USB 1）与电脑的连接，按住 RP2040 上的 BOOT 键，再将 USB 1 接回电脑。接好后松开 BOOT 键，然后点击“检查转接头”。</p><p class="result" id="boardResult">尚未检查。</p></div>
+          <p id="bootSteps" hidden>请断开 RP2040（USB 1）与电脑的连接，按住 RP2040 上的 BOOT 键，再将 USB 1 接回电脑。接好后松开 BOOT 键，然后点击“检查转接头”。</p><p class="result" id="boardResult">尚未检查。</p>
+        </div>
       </section>
 
       <section class="page" id="prepareCamera">
@@ -54,17 +57,27 @@
         </div>
       </section>
 
-      <section class="page" id="stock"><div class="card"><h2>从 SD 卡恢复原厂系统</h2>
+      <section class="page" id="stock"><div class="card"><h2>无备份恢复</h2>
+        <div id="usbRecovery" hidden>
+          <p>通过电脑 USB 恢复原始固件，无需存储卡或备份。</p>
+          <p>程序会检查并修复机内更新环境，再传输所选原始固件包。</p>
+          <p class="selection" id="usbFirmwarePath">尚未选择固件包。</p>
+          <button id="chooseUSBFirmware">选择原始固件包…</button>
+          <label><input type="checkbox" id="usbModelConfirmed">我确认所选机型与当前相机一致</label>
+          <label><input type="checkbox" id="usbPower">相机电量充足，电脑保持唤醒</label>
+          <button class="primary" id="startUSBRecovery">开始无备份恢复</button>
+          <p class="result" id="usbRecoveryResult"></p>
+        </div>
         <div id="sdEntry">
-          <label>相机型号 <select id="sdModel"></select></label>
           <div class="sd-downloads">
             <button id="downloadFirmware">去下载固件包</button>
             <button id="moreFirmwareDownloads">更多下载链接 🔗</button>
           </div>
-          <h3>机内 SD 更新引导</h3>
+          <div id="sdOfficialEntry"><h3>机内 SD 更新引导</h3>
           <p>相机能进入菜单时，请在机内启动官方更新。</p>
           <button id="officialPrepare">准备存储卡，在相机菜单更新</button>
           <button id="officialReady">已准备好存储卡，查看机内更新步骤</button>
+          </div><p id="sdUSBOnlyNotice" hidden>此机型的官方更新通过电脑 USB 完成；引导恢复请使用已提取的 DAT。</p>
           <div id="adapterRecovery">
             <hr>
             <h3 id="adapterRecoveryTitle">A7 IV 引导恢复</h3>
@@ -133,6 +146,7 @@
       <button id="exportLogs">导出日志</button><details class="logs"><summary>运行日志</summary><label><input type="checkbox" id="followLogs" checked>跟随最新日志</label><pre id="logText"></pre></details>
     </main>
   </div>
+  <div id="modelChooser" class="language-chooser" hidden><div class="language-dialog"><h2>选择相机型号</h2><p>请选择当前连接的相机型号。之后可在窗口顶部更改。</p><select id="initialModel"></select><button class="primary" id="confirmModel">继续</button></div></div>
   <div id="languageChooser" class="language-chooser" hidden><div class="language-dialog"><h2>Choose a language / 选择语言</h2><p>The interface language can be changed later. / 稍后可以更改界面语言。</p><div class="actions"><button id="selectEnglish" class="primary">English</button><button id="selectChinese">简体中文</button></div></div></div>
   <script src="i18n.js"></script>
   <script src="renderer.js"></script>

@@ -43,6 +43,26 @@ def send(value: dict, stream=None):
 
 
 def handle(request: dict, backend: Backend | None = None):
+    if request.get("action") == "sd_models":
+        from .sd_models import guided_models
+        send({"type": "result", "result": {"models": guided_models()}})
+        return
+    if request.get("action") == "resolve_snapshot":
+        from . import m3_storage
+        from .task_backend import _restore_snapshot_folder
+        selected = Path(request["target_snapshot"]).expanduser().resolve()
+        resolved = m3_storage.resolve_snapshot(selected)
+        if resolved is None:
+            folder = _restore_snapshot_folder(selected)
+            metadata = json.loads((folder / "verified.json").read_text())
+            model = metadata.get("camera_model")
+            parent_task = folder.parent / "task.json"
+            if not model and parent_task.is_file():
+                model = json.loads(parent_task.read_text()).get("inputs", {}).get("camera_model")
+            resolved = {"path": str(folder), "camera_model": model or "ILCE-7M4"}
+        result = {**resolved, "snapshot": resolved["path"]}
+        send({"type": "result", "result": result})
+        return
     supplied_backend = backend is not None
     if backend is None:
         backend = (Backend(backup_fastboot_state=backup_fastboot_state)
@@ -163,6 +183,9 @@ def handle(request: dict, backend: Backend | None = None):
 
 
 def main():
+    from . import m3_elevation
+    if sys.argv[1:2] == [m3_elevation.FLAG]:
+        return m3_elevation.helper(sys.argv[2:])
     for line in sys.stdin:
         if not line.strip():
             continue
@@ -170,6 +193,9 @@ def main():
         mode_after_error = {}
         try:
             request = json.loads(line)
+            if request.get("action") == "sd_models":
+                handle(request)
+                continue
             APP_ROOT.mkdir(parents=True, exist_ok=True)
             lock_fd = os.open(APP_ROOT / "camera-worker.lock", os.O_CREAT | os.O_RDWR, 0o600)
             try:

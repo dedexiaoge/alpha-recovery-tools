@@ -48,3 +48,9 @@ main{display:flex;flex-direction:column;overflow:hidden;min-height:0}.page.activ
 
 /* NOR host-wait timeout guidance only; normal success keeps its existing style. */
 .card #restoreResult.nor-timeout-guidance{color:#b91c1c;font-weight:600;line-height:1.8;white-space:pre-wrap}
+
+.camera-model-bar{display:flex;flex-wrap:wrap;align-items:center;gap:12px;margin:0 0 14px}.camera-model-bar span{color:#64748b;font-size:13px}
+
+.hardware-requirements{width:560px;max-width:100%;margin-bottom:14px}.hardware-requirements summary{cursor:pointer;font-weight:600}.adapter-product{display:block;width:560px;max-width:100%;height:auto;object-fit:contain;margin:8px 0 0;border-radius:8px}
+
+.setup-heading{font-size:inherit;font-weight:600;margin-bottom:10px}

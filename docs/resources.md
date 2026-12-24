@@ -44,12 +44,12 @@ The full list of SHA-256 values, source member names and resource paths is in [u
 
 ## Generated files / 生成文件
 
-- `recovery_tool/stock_assets/` contains the 6.02 updater initrd and checksum file used to repair compatible modified updater environments.
+- `recovery_tool/stock_assets/` contains model-specific P1 updater initrd references and the matched M3 ARM32 RAM pair. Resource names, sizes and SHA-256 values are defined in `recovery_tool/sd_models.py` and `recovery_tool/ram_payloads.py`. The extraction command above covers the original M4 resource set; additional model references are supplied separately.
 - `recovery_tool/nor_assets/sony602/` contains the official helper programs, CP updater/configuration and `loader_nor.tar` used by the existing NOR workflow.
 - `recovery_tool/nor_assets/<profile>/cp/udtrcp.bin` contains each older environment's matched CP updater.
 - Generated `provenance.json` files record package and resource identities. Decoded package intermediates live temporarily under `.local/resource-work/` and are removed after extraction.
 
-上述目录分别保存 6.02 更新环境修复组件、NOR 工具与 loader，以及旧版本环境配套的 CP updater。生成的 `provenance.json` 记录来源包和资源身份。临时解码文件位于 `.local/resource-work/`，提取后自动删除。
+上述目录分别保存各机型 P1 的 initrd（相机更新环境的启动镜像）及配套资源及 M3 配套 ARM32 程序、NOR 工具与 loader，以及旧版本环境配套的 CP updater。上面的提取命令覆盖原有 M4 资源集，新增机型资源单独准备；文件名、大小和校验值以 sd_models.py、ram_payloads.py 为准。生成的 `provenance.json` 记录来源包和资源身份。临时解码文件位于 `.local/resource-work/`，提取后自动删除。
 
 These generated resource directories are Git-ignored and remain local. Existing matching resources can be reused. The tool refuses to replace a file with different contents, including a symlink destination outside this project. Move a conflicting generated resource aside before preparing it again.
 

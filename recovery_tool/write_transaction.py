@@ -289,12 +289,23 @@ def load(job_dir: Path, *, progress=None, cancelled=None) -> tuple[dict, dict]:
 
 def _write_response(transport: FastbootTransport, name: str, payload: bytes, sectors: int,
                     *, capability_restore: bool = False,
-                    fragment_mode: bool = False):
+                    fragment_mode: bool = False, changed_range=None):
     allowed = CAPABILITY_REGIONS if capability_restore else SUPPORTED
     dynamic_name = (re.fullmatch(r"nflasha[1-9][0-9]*", name) is not None or
                     name in {"nflashaB0", "nflashaB1"})
     require((dynamic_name if fragment_mode else name in allowed) and
             0 < len(payload) <= 512 * 1024, "unsupported write route/size")
+    paired = isinstance(transport, FastbootTransport) and transport.paired
+    if paired:
+        require(transport.camera_model == "ILCE-7M3" and not capability_restore and not fragment_mode
+                and name in {"nflasha1", "nflasha2"} and changed_range is not None,
+                "paired RAM writes require a guided P1/P2 fragment")
+        start, expected_data = changed_range
+        transport.verify_product()
+        total = transport.region_size(name) // SECTOR
+        require(len(expected_data) == sectors * SECTOR and
+                sparse_fragment(total, start, expected_data) == payload,
+                "paired sparse fragment differs from expected range")
     transport._send(f"download:{len(payload):08x}")
     _, length = transport._reply((b"DATA",))
     require(length == f"{len(payload):08x}".encode(), "download size response differs")
@@ -303,6 +314,14 @@ def _write_response(transport: FastbootTransport, name: str, payload: bytes, sec
         require(transport.backend.write(chunk, 3500) == len(chunk), "short download write")
     transport._reply()
     transport._send(f"flash:{name}")
+    if paired:
+        # This stage2 only returns an empty OKAY. Keep the journal inflight
+        # until the exact written bytes have also been read back. The normal
+        # complete partition comparison still runs before reboot.
+        require(transport._reply() == (b"OKAY", b""), "unexpected ARM32 flash response")
+        actual = b"".join(transport._region_chunks(name, start * SECTOR, len(expected_data)))
+        require(actual == expected_data, "ARM32 fragment readback differs")
+        return
     expected = f"wrote {sectors} sectors to {name}".encode()
     count_seen = False
     for _ in range(128):
@@ -896,7 +915,9 @@ def _apply_loaded(job_dir: Path, manifest: dict, state: dict, *,
                                          "sha256": fragment["sha256"], "epoch": plan["epoch"]}
                     durable_json(job_dir / "journal.json", state)
                     try:
-                        _write_response(transport, name, payload, fragment["sectors"])
+                        options = ({"changed_range": (fragment["start_sector"], data)}
+                                   if isinstance(transport, FastbootTransport) and transport.paired else {})
+                        _write_response(transport, name, payload, fragment["sectors"], **options)
                     except OSError as exc:
                         if isinstance(exc, usb.core.USBError) or exc.errno in TRANSIENT_CAMERA_ERRNOS:
                             raise CameraWriteIOError(exc) from exc

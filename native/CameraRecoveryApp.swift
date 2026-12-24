@@ -9,12 +9,24 @@ private enum AppLanguage {
     static let english = "en"
 }
 
+private func preferredCameraModel() -> String {
+    #if NATIVE_WORKER_TEST || NATIVE_VIEW_TEST
+    return "ILCE-7M4"
+    #else
+    let saved = UserDefaults.standard.string(forKey: "CameraRecoveryModel") ?? "ILCE-7M4"
+    return SDCamera.models.contains(where: { $0.id == saved }) ? saved : "ILCE-7M4"
+    #endif
+}
+
 private func t(_ text: String) -> String {
     translatedText(text, language: UserDefaults.standard.string(forKey: AppLanguage.preference) ?? "")
 }
 
 private func translatedText(_ text: String, language: String) -> String {
     guard language == AppLanguage.english else { return text }
+    if let exact = englishText[text] { return exact }
+    let slotOne = text.replacingOccurrences(of: "卡槽 B", with: "卡槽 1").replacingOccurrences(of: "槽 B", with: "槽 1")
+    if slotOne != text { return translatedText(slotOne, language: language).replacingOccurrences(of: "slot 1", with: "slot B") }
     if text.hasPrefix("恢复流程已完成，"), text.hasSuffix("处写入校验未通过"),
        let count = Int(text.dropFirst("恢复流程已完成，".count).dropLast("处写入校验未通过".count)) {
         return "Recovery flow completed; write verification failed at \(count) location\(count == 1 ? "" : "s")"
@@ -83,6 +95,26 @@ private func restoreNORWaitTimeoutText(_ result: [String: Any]) -> String? {
 }
 
 private let englishText: [String: String] = [
+    "当前机型已更改，请重新检查转接头和连接。": "Camera model changed. Check the adapter and connections again.",
+    "我确认所选机型与当前相机一致": "I confirm the selected model matches the connected camera",
+    "正在识别备份机型…": "Identifying the backup camera model…",
+    "正在通过 USB 传输原始固件…": "Transferring original firmware over USB…",
+    "正在核对原始固件与相机…": "Checking the original firmware and camera…",
+    "正在等待机内更新程序…": "Waiting for the resident updater…",
+    "正在执行机内更新…": "Running the resident updater…",
+    "此机型暂不支持全量备份或从备份恢复。": "Full backup and restore from backup are not yet available for this model.",
+    "无备份恢复": "Recovery without backup",
+    "选择相机型号": "Choose camera model",
+    "请选择当前连接的相机型号。之后可在窗口顶部更改。": "Choose the connected camera model. You can change it at the top of the window.",
+    "所有操作使用此机型；选择备份时会读取备份中的机型。": "All operations use this model; a selected backup supplies its recorded model.",
+    "通过电脑 USB 恢复原始固件，无需存储卡或备份。": "Recover original firmware over computer USB, without a memory card or backup.",
+    "程序会检查并修复机内更新环境，再传输所选原始固件包。": "Checks and repairs the resident updater, then transfers the selected original firmware package.",
+    "尚未选择固件包。": "No firmware package selected.",
+    "选择原始固件包…": "Choose original firmware package…",
+    "开始无备份恢复": "Start recovery without backup",
+    "请选择原始固件包并确认机型和供电。": "Choose an original firmware package and confirm the model and power.",
+    "将通过 USB 传输所选原始固件包。请保持相机供电和连接，等待程序确认完成。": "The selected original firmware package will be transferred over USB. Keep power and connections stable until completion is confirmed.",
+    "恢复已完成并验证。请检查机身版本、菜单、取景和拍照。": "Recovery completed and verified. Check the body firmware version, menu, live view and photos.",
     norWaitTimeoutMessage: """
 Part 1: Storage restore is complete and verified.
 The startup data rebuild (NOR) did not return confirmation within 5 minutes. Its result remains unconfirmed. The computer has stopped waiting, and the previous task no longer blocks a new task.
@@ -143,6 +175,7 @@ The new task compares the current contents and handles only the remaining differ
     "从 SD 卡恢复原厂系统": "Restore factory firmware from SD card",
     "ILCE-7M4 恢复工具": "ILCE-7M4 Recovery Tool",
     "使用前准备": "Before you begin",
+    "硬件推荐（CamBridge15）": "Recommended hardware (CamBridge15)",
     "连接示意图": "Connection diagram",
     "导出日志": "Export logs",
     "运行日志": "Activity log",
@@ -291,6 +324,12 @@ The new task compares the current contents and handles only the remaining differ
     "安全检查暂停了当前状态读取。尚未开始恢复写入；请查看日志后从所选备份新建恢复任务。": "A safety check paused reading the current state. No recovery write has started; read the log, then create a new task from the selected backup.",
     "等待计时暂不可用；请以相机屏幕为准。": "Elapsed time is unavailable; rely on the camera screen.",
     "相机已显示更新完成，继续": "Camera shows ‘Update complete’; continue",
+    "此机型的官方更新通过电脑 USB 完成；引导恢复请使用已提取的 DAT。": "Official updates for this model use a computer USB updater; guided recovery needs an extracted DAT.",
+    " 引导恢复": " guided recovery",
+    "我确认相机是 ": "I confirm this is ",
+    "通过 Multi 转接头进入临时恢复模式，准备从 SD 卡恢复原厂固件。": "Enter temporary recovery mode through the Multi adapter to prepare factory firmware recovery from SD.",
+    "已完成离线适配，待实机测试。": "Offline adaptation prepared; pending hardware testing.",
+    "卡槽 B": "slot B", "槽 B": "slot B",
     "我确认相机是 A7M4（ILCE-7M4）": "I confirm this is an A7M4 (ILCE-7M4)",
     "相机电量充足，电脑保持唤醒": "Camera has sufficient power; computer will stay awake",
     "Multi 转接头已验证": "Multi adapter verified",
@@ -512,7 +551,7 @@ private enum Page: String, CaseIterable, Identifiable {
         case .board: return "准备 Multi 转接头"
         case .prepareCamera: return "准备相机"
         case .connection: return "检查连接"
-        case .stock: return "从 SD 卡恢复原厂"
+        case .stock: return "无备份恢复"
         case .backup: return "备份相机"
         case .restore: return "恢复已保存状态"
         }
@@ -525,7 +564,7 @@ private func navigationPageLines(_ page: Page, language: String) -> [String] {
     case .board: return ["Prepare the Multi", "adapter"]
     case .prepareCamera: return ["Prepare", "camera"]
     case .connection: return ["Check", "connections"]
-    case .stock: return ["Restore factory", "firmware from SD card"]
+    case .stock: return ["Recovery without", "backup"]
     case .backup: return ["Back up", "camera"]
     case .restore: return ["Restore saved", "state"]
     }
@@ -538,6 +577,7 @@ private struct SDCamera: Identifiable {
     static let models = [
         Self(id: "ILCE-7M4", name: "A7 IV"),
         Self(id: "ILCE-7RM5", name: "A7R V"),
+        Self(id: "ILCE-7M3", name: "A7 III"),
         Self(id: "ILCE-7SM3", name: "A7S III"),
         Self(id: "ILCE-1", name: "A1"),
         Self(id: "ILCE-1M2", name: "A1 II"),
@@ -551,7 +591,6 @@ private struct SDCamera: Identifiable {
     static let fx6Instructions = "请安全推出卡片。连接原装 AC 电源，将存有 BODYDATA.DAT 的 SDXC 或 CFexpress Type A 卡插入卡槽 B。打开 Maintenance（维护）→ Version（版本）→ Version Up（版本更新），核对版本后按屏幕提示执行。"
     static let slot1Instructions = "将卡插入卡槽 1，打开菜单 → 设置 → 设置选项 → 版本。如果有“机身”，先选“机身”，再选“软件更新”。请按相机提示核对目标版本并完成更新。"
 
-    var supportsAdapterRecovery: Bool { ["ILCE-7M4", "ILCE-7RM5"].contains(id) }
     var firmwareDownloadsURL: URL? {
         let links = [
             "ILCE-7M4": "https://bluepotato.shop/a74images.html",
@@ -633,6 +672,10 @@ private func currentFailureCause(_ result: [String: Any]) -> String {
 }
 
 private func stockCurrentFailureMessage(_ result: [String: Any]) -> String {
+    if result["phase"] as? String == "native_update" {
+        return [result["summary"] as? String, result["next_action"] as? String]
+            .compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: "\n")
+    }
     let phase: String
     switch result["phase"] as? String {
     case "plan": phase = "核对恢复方案"
@@ -869,9 +912,28 @@ private final class WorkerClient {
     @Published var stockCardConfirmed = false
     @Published var stockPowerConfirmed = false
     @Published var sdStep: SDStep = .entry
-    @Published var sdCameraModel = "ILCE-7M4" {
+    @Published var showModelSelection = UserDefaults.standard.string(forKey: "CameraRecoveryModel") == nil
+    @Published var usbFirmware: URL?
+    @Published var sdCameraModel = preferredCameraModel() {
         didSet {
             guard oldValue != sdCameraModel else { return }
+            #if !NATIVE_WORKER_TEST && !NATIVE_VIEW_TEST
+            UserDefaults.standard.set(sdCameraModel, forKey: "CameraRecoveryModel")
+            #endif
+            boardState = "待检查"
+            boardMessage = "当前机型已更改，请重新检查转接头和连接。"
+            boardJob = nil
+            boardReadyToInstall = false
+            showBoardInstall = false
+            controlVerified = false
+            dataVerified = false
+            controlState = "尚未检查"
+            dataState = "尚未检查"
+            currentModeState = "尚未检查"
+            usbFirmware = nil
+            backupJob = nil
+            backupJobPath = nil
+            restoreJob = nil
             invalidateCachedStockPlan()
             stockModelConfirmed = false
             stockCardConfirmed = false
@@ -879,7 +941,46 @@ private final class WorkerClient {
             sdStep = .entry
         }
     }
-    var connectionCameraModel: String { sdCameraModel == "ILCE-7RM5" ? sdCameraModel : "ILCE-7M4" }
+    @Published var guidedSDModels: [String: [String: Any]] = [
+        "ILCE-7M4": ["hardware_tested": true, "card_slot": "1"],
+        "ILCE-7RM5": ["hardware_tested": true, "card_slot": "1"]
+    ]
+    @Published var sdModelsLoaded = false
+    var storageModelSupported: Bool { ["ILCE-7M3", "ILCE-7M4", "ILCE-7RM5"].contains(sdCameraModel) }
+    var usbFirmwareRecovery: Bool { sdCameraModel == "ILCE-7M3" }
+    var supportsAdapterRecovery: Bool { usbFirmwareRecovery || guidedSDModels[sdCameraModel] != nil }
+    var connectionCameraModel: String { sdCameraModel }
+    var guidedHardwareTested: Bool { usbFirmwareRecovery || guidedSDModels[sdCameraModel]?["hardware_tested"] as? Bool == true }
+    var guidedCardSlot: String { guidedSDModels[sdCameraModel]?["card_slot"] as? String ?? "1" }
+    var officialCardUpdateSupported: Bool { sdCameraModel != "ILCE-7M3" }
+    var guidedTitle: String { selectedSDCamera.name + " 引导恢复" }
+    var guidedDescription: String {
+        if sdCameraModel == "ILCE-7M4" { return "无法进入菜单时，A7 IV 可使用 Multi 转接头启动恢复。" }
+        if sdCameraModel == "ILCE-7RM5" { return "无法进入菜单时，A7R V 可使用 Multi 转接头启动恢复。" }
+        return "通过 Multi 转接头进入临时恢复模式，准备从 SD 卡恢复原厂固件。"
+    }
+    var guidedModelConfirmation: String {
+        if sdCameraModel == "ILCE-7M4" { return "我确认相机是 A7M4（ILCE-7M4）" }
+        if sdCameraModel == "ILCE-7RM5" { return "我确认相机是 A7R V（ILCE-7RM5）" }
+        return "我确认相机是 " + selectedSDCamera.name + "（" + sdCameraModel + "）"
+    }
+    func guidedSlotText(_ text: String) -> String {
+        guidedCardSlot == "B" ? text.replacingOccurrences(of: "卡槽 1", with: "卡槽 B").replacingOccurrences(of: "槽 1", with: "槽 B").replacingOccurrences(of: "slot 1", with: "slot B") : text
+    }
+    func loadSDModels() {
+        worker.call(["action": "sd_models"], progress: { _ in }) { [weak self] outcome in
+            guard let self else { return }
+            if case .success(let result) = outcome, let rows = result["models"] as? [[String: Any]] {
+                var capabilities: [String: [String: Any]] = [:]
+                for row in rows {
+                    guard let id = row["id"] as? String, SDCamera.models.contains(where: { $0.id == id }) else { continue }
+                    capabilities[id] = row
+                }
+                if !capabilities.isEmpty { self.guidedSDModels = capabilities }
+            }
+            self.sdModelsLoaded = true
+        }
+    }
     var selectedSDCamera: SDCamera {
         SDCamera.models.first { $0.id == sdCameraModel } ?? SDCamera.models[0]
     }
@@ -954,6 +1055,12 @@ private final class WorkerClient {
 
     init() {
         log("Native app opened.")
+        #if NATIVE_WORKER_TEST || NATIVE_VIEW_TEST
+        showModelSelection = false
+        #endif
+        #if !NATIVE_WORKER_TEST && !NATIVE_VIEW_TEST
+        loadSDModels()
+        #endif
     }
 
     private func invalidateCachedStockPlan() {
@@ -1129,7 +1236,9 @@ private final class WorkerClient {
     }
 
     private func newJob(_ kind: String, in parent: URL? = nil) -> String {
-        let base = parent ?? taskDirectory
+        let chosen = parent ?? taskDirectory
+        let base = kind == "full_backup"
+            ? chosen.appendingPathComponent("snapshots", isDirectory: true) : chosen
         let stamp = ISO8601DateFormatter().string(from: Date()).replacingOccurrences(of: ":", with: "-")
         return base.appendingPathComponent("\(kind)-\(stamp)-\(UUID().uuidString.prefix(6))").path
     }
@@ -1234,7 +1343,7 @@ private final class WorkerClient {
             case "data": self.stage = "正在验证 USB 2…"
             case "prepare": self.stage = "正在准备任务…"
             case "reconcile": self.stage = "正在检查当前设备状态…"
-            case "capture": self.stage = "正在备份相机…"
+            case "capture", "backup_read", "backup_verified": self.stage = "正在备份相机…"
             case "snapshot" where restoring: self.stage = "正在读取并保存相机当前状态…"
             case "identity" where restoring: self.stage = "正在核对相机当前状态…"
             case "prewrite" where restoring: self.stage = "正在核对恢复前像…"
@@ -1244,7 +1353,8 @@ private final class WorkerClient {
                 self.restoreVerifiedFragments = 0
                 self.restoreFailedFragments = 0
                 self.stage = "恢复计划已计算，正在准备写入…"
-            case "fragment_write_verified" where restoring,
+            case "restore_write" where restoring,
+                 "fragment_write_verified" where restoring,
                  "fragment_write_failed" where restoring:
                 self.restorePlannedFragments = event["planned_fragments"] as? Int ?? self.restorePlannedFragments
                 self.restoreVerifiedFragments = event["verified_fragments"] as? Int ?? self.restoreVerifiedFragments
@@ -1292,6 +1402,14 @@ private final class WorkerClient {
             case "mode": self.stage = "正在检查存储卡连接方式…"
             case "reboot": self.stage = "正在准备存储卡连接…"
             case "mount": self.stage = "正在等待存储卡挂载…"
+            case "native_update":
+                switch event["phase"] as? String ?? "" {
+                case "transfer_progress": self.stage = "正在通过 USB 传输原始固件…"
+                case "guard_progress", "guard_passed": self.stage = "正在核对原始固件与相机…"
+                case "waiting_for_updater": self.stage = "正在等待机内更新程序…"
+                case "complete_sent": self.stage = "正在返回正常模式…"
+                default: self.stage = message.isEmpty ? "正在执行机内更新…" : message
+                }
             case "return_normal": self.stage = "正在返回正常模式…"
             default: self.stage = "正在执行任务…"
             }
@@ -1428,7 +1546,7 @@ private final class WorkerClient {
             reconcileBoard(boardJob)
         } else {
             let job = newJob("board_install")
-            run(["action": "prepare", "kind": "board_install", "inputs": [:], "output_dir": job]) { result in
+            run(["action": "prepare", "kind": "board_install", "inputs": ["camera_model": sdCameraModel], "output_dir": job]) { result in
                 guard self.value(result, "status") == "READY" else {
                     self.boardState = "待检查"
                     self.boardMessage = "准备未完成，请查看提示后重新检查。"
@@ -1495,7 +1613,7 @@ private final class WorkerClient {
             self.dataVerified = dataStatus == "READY"
             self.controlState = self.controlVerified ? "本次 PING 已验证" :
                 controlStatus == "BOOTSEL" ? "BOOTSEL，尚未安装" : "未验证"
-            self.dataState = self.dataVerified ? "本次恢复模式读出已验证 · \(self.value(data, "product"))" :
+            self.dataState = self.dataVerified ? (self.guidedHardwareTested ? "本次恢复模式读出已验证 · \(self.value(data, "product"))" : "本次恢复模式读出已验证") :
                 dataStatus == "MSC" || dataStatus == "NORMAL_USB" ? "恢复通路未验证；另检测到相机普通 USB 模式" :
                 "尚未检测到相机恢复模式 USB"
             let failure = self.value(result, "ram_entry_stage")
@@ -1536,12 +1654,12 @@ private final class WorkerClient {
     }
 
     func startStock() {
-        guard selectedSDCamera.supportsAdapterRecovery else {
+        guard supportsAdapterRecovery else {
             taskMessage = "此机型的转接头恢复尚不支持。"
             return
         }
-        guard stockModelConfirmed && stockCardConfirmed && stockPowerConfirmed else {
-            taskMessage = "请确认机型、供电和卡槽 1 的 BODYDATA.DAT。"
+        guard stockModelConfirmed && stockPowerConfirmed && (usbFirmwareRecovery ? usbFirmware != nil : stockCardConfirmed) else {
+            taskMessage = usbFirmwareRecovery ? "请选择原始固件包并确认机型和供电。" : "请确认机型、供电和卡槽 1 的 BODYDATA.DAT。"
             return
         }
         guard controlVerified else { taskMessage = "请先检查并验证 Multi 转接头。"; return }
@@ -1555,8 +1673,14 @@ private final class WorkerClient {
             planStock(stockJob)
         } else {
             let job = newJob("stock_sd_recovery")
-            var inputs: [String: Any] = ["sd_ready": true, "camera_model": sdCameraModel]
-            if let sdPreparationReceipt { inputs["sd_preparation_receipt"] = sdPreparationReceipt }
+            var inputs: [String: Any] = ["camera_model": sdCameraModel]
+            if usbFirmwareRecovery {
+                inputs["recovery_transport"] = "usb"
+                inputs["dat"] = usbFirmware!.path
+            } else {
+                inputs["sd_ready"] = true
+                if let sdPreparationReceipt { inputs["sd_preparation_receipt"] = sdPreparationReceipt }
+            }
             run(["action": "prepare", "kind": "stock_sd_recovery",
                  "inputs": inputs, "output_dir": job]) { result in
                 guard self.value(result, "status") == "READY" else {
@@ -1570,7 +1694,7 @@ private final class WorkerClient {
     }
 
     func choosePreparedSDCard() {
-        guard !busy, selectedSDCamera.supportsAdapterRecovery else { return }
+        guard !busy, supportsAdapterRecovery else { return }
         stockCardConfirmed = true
         sdArrivedFromHelper = false
         sdCopyProofText = ""
@@ -1581,7 +1705,7 @@ private final class WorkerClient {
     func beginSDHelper(inCamera: Bool = false) {
         guard !busy else { return }
         stockCardConfirmed = false
-        sdInCameraUpdate = inCamera || !selectedSDCamera.supportsAdapterRecovery
+        sdInCameraUpdate = inCamera || !supportsAdapterRecovery
         sdUsingCameraRoute = false
         sdCameraCandidates = []
         sdVolume = nil
@@ -1794,7 +1918,7 @@ private final class WorkerClient {
     }
 
     private func planStock(_ job: String) {
-        run(["action": "stock_plan", "job_dir": job]) { result in
+        run(["action": "stock_plan", "job_dir": job, "camera_model": sdCameraModel]) { result in
             guard self.value(result, "status") == "READY" else {
                 self.setStockWaitingState(result)
                 self.stockNoWriteFailure = self.value(result, "status") == "NO_WRITE" &&
@@ -1821,7 +1945,7 @@ private final class WorkerClient {
     func runStock() {
         guard let stockJob else { return }
         requireFreshStockReview = false
-        var request: [String: Any] = ["action": "stock_run", "job_dir": stockJob]
+        var request: [String: Any] = ["action": "stock_run", "job_dir": stockJob, "camera_model": sdCameraModel]
         if let stockPlanDigest { request["confirmed_plan_digest"] = stockPlanDigest }
         run(request) { result in
             if self.value(result, "status") == "NO_WRITE" && result["stale_plan"] as? Bool == true {
@@ -1837,6 +1961,12 @@ private final class WorkerClient {
                 result["write_may_have_occurred"] as? Bool == false &&
                 result["reboot_may_have_occurred"] as? Bool == false
             self.showFreshStockPlanAction = self.stockNoWriteFailure
+            if self.usbFirmwareRecovery && self.value(result, "status") == "VERIFIED" {
+                self.showStockCompletionButton = false
+                self.taskMessage = "恢复已完成并验证。请检查机身版本、菜单、取景和拍照。"
+                self.invalidateCachedStockPlan()
+                return
+            }
             self.taskMessage = self.showStockCompletionButton ?
                 "等待相机屏幕显示更新完成。" :
                 result["phase"] != nil ? stockCurrentFailureMessage(result) : self.taskResultText(result)
@@ -1866,6 +1996,7 @@ private final class WorkerClient {
 
     func startBackup() {
         guard !busy else { return }
+        guard storageModelSupported else { taskMessage = "此机型暂不支持全量备份或从备份恢复。"; return }
         guard powerConfirmed && spaceConfirmed else { taskMessage = "请确认相机供电和保存空间。"; return }
         guard controlVerified else { taskMessage = "请先验证 Multi 转接头。"; return }
         guard let outputDirectory else { taskMessage = "请选择备份保存位置。"; return }
@@ -1877,7 +2008,7 @@ private final class WorkerClient {
         taskMessage = ""
         backupEvidenceState = "正在建立备份任务…"
         backupModeState = ""
-        run(["action": "prepare", "kind": "full_backup", "inputs": [:], "output_dir": job]) { result in
+        run(["action": "prepare", "kind": "full_backup", "inputs": ["camera_model": sdCameraModel], "output_dir": job]) { result in
             guard self.value(result, "status") == "READY" else {
                 self.backupFinishedAt = Date()
                 self.backupEvidenceState = "备份尚未开始。"
@@ -1998,6 +2129,7 @@ private final class WorkerClient {
 #endif
 
     func startRestore() {
+        guard storageModelSupported else { taskMessage = "此机型暂不支持全量备份或从备份恢复。"; return }
         guard powerConfirmed else { taskMessage = "请确认相机供电。"; return }
         guard controlVerified else { taskMessage = "请先验证 Multi 转接头。"; return }
         guard let restoreTarget else { taskMessage = "请选择要恢复的备份。"; return }
@@ -2019,7 +2151,7 @@ private final class WorkerClient {
         let job = newJob("scoped_restore", in: restoreTarget.deletingLastPathComponent())
         run(["action": "prepare", "kind": "scoped_restore",
              "inputs": ["target_snapshot": restoreTarget.path,
-                        "restore_profile": "capability"], "output_dir": job]) { result in
+                        "camera_model": sdCameraModel, "restore_profile": "capability"], "output_dir": job]) { result in
             guard self.value(result, "status") == "READY" else { self.taskMessage = self.taskResultText(result); return }
             self.restoreJob = job
             self.runRestore(job)
@@ -2044,7 +2176,9 @@ private final class WorkerClient {
             }
             let restoreStatus = self.value(result, "status")
             self.restoreNORStatus = self.value(result, "nor_status")
-            self.restoreFullyVerified = restoreStatus == "VERIFIED" && self.restoreNORStatus == "VERIFIED"
+            let m3Complete = restoreStatus == "VERIFIED" && self.restoreNORStatus == "NOT_REQUIRED" &&
+                self.value(result, "camera_model") == "ILCE-7M3"
+            self.restoreFullyVerified = restoreStatus == "VERIFIED" && (self.restoreNORStatus == "VERIFIED" || m3Complete)
             self.restoreFailureObserved = restoreStatus != "VERIFIED" && restoreStatus != "PARTIAL"
             let warning = restoreSkippedText(result)
             self.restoreHasSkippedRegions = warning != nil
@@ -2064,10 +2198,31 @@ private final class WorkerClient {
             } else if self.restoreNORStatus == "UNSUPPORTED" {
                 self.taskMessage = "本次未执行启动数据重建（NOR）；当前配置尚不支持。" +
                     (warning.map { "\n" + $0 } ?? "")
+            } else if m3Complete {
+                self.taskMessage = "恢复已完成并验证。请检查机身版本、菜单、取景和拍照。"
             } else if self.restoreFullyVerified {
                 self.taskMessage = "存储恢复与启动数据重建已验证，相机已返回普通模式。请检查取景与菜单是否正常。"
             } else {
                 self.taskMessage = warning ?? self.restoreIncompleteMessage(result)
+            }
+        }
+    }
+
+    func resolveRestoreTarget(_ target: URL) {
+        guard !busy else { return }
+        busy = true
+        stage = "正在识别备份机型…"
+        worker.call(["action": "resolve_snapshot", "target_snapshot": target.path], progress: { _ in }) { [weak self] outcome in
+            guard let self else { return }
+            self.busy = false
+            self.stage = ""
+            switch outcome {
+            case .success(let result):
+                if let recorded = result["camera_model"] as? String,
+                   SDCamera.models.contains(where: { $0.id == recorded }) { self.sdCameraModel = recorded }
+                let resolved = (result["snapshot"] as? String) ?? (result["path"] as? String) ?? target.path
+                self.selectRestoreTarget(URL(fileURLWithPath: resolved))
+            case .failure(let error): self.errorText = error.localizedDescription
             }
         }
     }
@@ -2163,6 +2318,24 @@ private final class WorkerClient {
                 if let outcome { self.errorText = outcome }
                 else { self.log("Exported native app logs to \(destination.path).") }
             }
+        }
+    }
+}
+
+private struct AdapterProductIllustration: View {
+    private var image: NSImage? {
+        let name = "cambridge15-product.png"
+        let packaged = Bundle.main.resourceURL?.appendingPathComponent("artwork/\(name)")
+        let source = ProcessInfo.processInfo.environment["CAMERA_RECOVERY_SOURCE_ROOT"]
+            .map { URL(fileURLWithPath: $0).appendingPathComponent("docs/design/wiring-options/\(name)") }
+        return [packaged, source].compactMap { $0 }.compactMap { NSImage(contentsOf: $0) }.first
+    }
+    var body: some View {
+        if let image {
+            Image(nsImage: image).resizable().aspectRatio(contentMode: .fit)
+                .frame(width: 560)
+                .accessibilityLabel("CamBridge15 Multi 15-pin adapter")
+                .padding(.top, 8)
         }
     }
 }
@@ -2307,6 +2480,7 @@ private struct ContentView: View {
     @AppStorage(AppLanguage.preference) private var language = AppLanguage.chinese
     @State private var followLatestLog = true
     @State private var logExpanded = false
+    @State private var hardwareRequirementsExpanded = true
     init(model: RecoveryModel, logExpanded: Bool = false) {
         self.model = model
         _logExpanded = State(initialValue: logExpanded)
@@ -2324,7 +2498,7 @@ private struct ContentView: View {
         panel.canChooseDirectories = false
         panel.canChooseFiles = true
         panel.allowsMultipleSelection = false
-        panel.prompt = t("选择 DAT 文件")
+        panel.prompt = t(model.usbFirmwareRecovery ? "选择原始固件包…" : "选择 DAT 文件")
         if panel.runModal() == .OK, let url = panel.url { completion(url) }
     }
 
@@ -2341,7 +2515,7 @@ private struct ContentView: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
             HStack {
-                Text(t("ILCE-7M4 恢复工具  0.1.59"))
+                Text("CamRecovery15  v0.2.2")
                     .font(.title2.bold())
                 Spacer()
                 Picker("语言 / Language", selection: $language) {
@@ -2350,6 +2524,14 @@ private struct ContentView: View {
                 }
                 .pickerStyle(.menu)
                 .fixedSize()
+            }
+            HStack {
+                Picker(t("相机型号"), selection: $model.sdCameraModel) {
+                    ForEach(SDCamera.models) { camera in
+                        Text("\(camera.name) (\(camera.id))").tag(camera.id)
+                    }
+                }.fixedSize().disabled(model.busy)
+                Text(t("所有操作使用此机型；选择备份时会读取备份中的机型。")).font(.caption).foregroundStyle(.secondary)
             }
             HStack(alignment: .center, spacing: 8) {
                 ForEach(Page.allCases) { page in
@@ -2406,6 +2588,19 @@ private struct ContentView: View {
         }
         .padding(18)
         .frame(minWidth: 900, minHeight: 640)
+        .sheet(isPresented: $model.showModelSelection) {
+            VStack(alignment: .leading, spacing: 18) {
+                Text(t("选择相机型号")).font(.title2.bold())
+                Text(t("请选择当前连接的相机型号。之后可在窗口顶部更改。"))
+                Picker(t("相机型号"), selection: $model.sdCameraModel) {
+                    ForEach(SDCamera.models) { camera in Text("\(camera.name) (\(camera.id))").tag(camera.id) }
+                }
+                Button(t("继续")) {
+                    UserDefaults.standard.set(model.sdCameraModel, forKey: "CameraRecoveryModel")
+                    model.showModelSelection = false
+                }.buttonStyle(.borderedProminent)
+            }.padding(28).frame(width: 470)
+        }
         .alert(t("任务未完成"), isPresented: Binding(get: { model.errorText != nil }, set: { if !$0 { model.errorText = nil } })) {
             Button(t("好"), role: .cancel) { model.errorText = nil }
         } message: { Text(t(model.errorText ?? "")) }
@@ -2417,7 +2612,8 @@ private struct ContentView: View {
             Button(t("取消"), role: .cancel) { }
             Button(t("我已了解风险，开始恢复")) { model.runStock() }
         } message: {
-            Text(t("将使用卡槽 1 存储卡中的固件包恢复相机。此操作可能导致数据丢失、相机无法启动，并可能影响原厂保修。请保持供电和连接。"))
+            Text(model.usbFirmwareRecovery ? t("将通过 USB 传输所选原始固件包。请保持相机供电和连接，等待程序确认完成。") :
+                (model.guidedHardwareTested ? "" : t(model.guidedModelConfirmation) + "\n") + model.guidedSlotText(t("将使用卡槽 1 存储卡中的固件包恢复相机。此操作可能导致数据丢失、相机无法启动，并可能影响原厂保修。请保持供电和连接。")))
         }
         .alert(t("替换存储卡上的固件包？"), isPresented: $model.showSDReplacement) {
             Button(t("取消"), role: .cancel) { }
@@ -2447,6 +2643,12 @@ private struct ContentView: View {
     private var boardPage: some View {
         GroupBox(t("使用前准备")) {
             VStack(alignment: .leading, spacing: 12) {
+                DisclosureGroup(t("硬件推荐（CamBridge15）"), isExpanded: $hardwareRequirementsExpanded) {
+                    AdapterProductIllustration()
+                }
+                .frame(width: 560, alignment: .leading)
+                .font(.body)
+                Text(t("连接示意图")).font(.body)
                 CableIllustration(firstRun: true)
                 Text(t(model.boardState)).font(.headline)
                     .foregroundStyle(model.boardState == "已安装" ? .green : .primary)
@@ -2509,15 +2711,26 @@ private struct ContentView: View {
     }
 
     private var stockPage: some View {
-        GroupBox(t("从 SD 卡恢复原厂系统")) {
+        GroupBox(t("无备份恢复")) {
             VStack(alignment: .leading, spacing: 12) {
+                if model.usbFirmwareRecovery {
+                    Text(t("通过电脑 USB 恢复原始固件，无需存储卡或备份。"))
+                    Text(t("程序会检查并修复机内更新环境，再传输所选原始固件包。"))
+                    Text(model.usbFirmware?.path ?? t("尚未选择固件包。")).textSelection(.enabled).foregroundStyle(.secondary)
+                    Button(t("选择原始固件包…")) { chooseDAT { url in
+                        model.usbFirmware = url
+                        model.stockModelConfirmed = false
+                    } }.disabled(model.busy)
+                    Toggle(t(model.guidedModelConfirmation), isOn: $model.stockModelConfirmed)
+                    Toggle(t("相机电量充足，电脑保持唤醒"), isOn: $model.stockPowerConfirmed)
+                    Button(t("开始无备份恢复")) { model.startStock() }
+                        .buttonStyle(.borderedProminent).disabled(model.busy || model.usbFirmware == nil)
+                    if !model.taskMessage.isEmpty {
+                        Text(t(model.taskMessage)).foregroundStyle(model.taskMessage == "恢复已完成并验证。请检查机身版本、菜单、取景和拍照。" ? Color.green : Color.secondary)
+                    }
+                } else {
                 switch model.sdStep {
                 case .entry:
-                    Picker(t("相机型号"), selection: $model.sdCameraModel) {
-                        ForEach(SDCamera.models) { camera in
-                            Text("\(camera.name) (\(camera.id))").tag(camera.id)
-                        }
-                    }.fixedSize()
                     HStack {
                         Button(t("去下载固件包")) {
                             NSWorkspace.shared.open(model.selectedSDCamera.supportURL)
@@ -2526,6 +2739,7 @@ private struct ContentView: View {
                             Button(t("更多下载链接 🔗")) { NSWorkspace.shared.open(firmwareDownloads) }
                         }
                     }
+                    if model.officialCardUpdateSupported {
                     Text(t("机内 SD 更新引导")).font(.headline)
                     Text(t("相机能进入菜单时，请在机内启动官方更新。"))
                     Button(t("准备存储卡，在相机菜单更新")) { model.beginSDHelper(inCamera: true) }
@@ -2534,10 +2748,16 @@ private struct ContentView: View {
                         model.sdPackageLabel = ""
                         model.sdStep = .officialUpdate
                     }
-                    if model.selectedSDCamera.supportsAdapterRecovery {
+                    } else {
+                        Text(t("此机型的官方更新通过电脑 USB 完成；引导恢复请使用已提取的 DAT。")).foregroundStyle(.secondary)
+                    }
+                    if model.supportsAdapterRecovery {
                         Divider()
-                        Text(t(model.sdCameraModel == "ILCE-7RM5" ? "A7R V 引导恢复" : "A7 IV 引导恢复")).font(.headline)
-                        Text(t(model.sdCameraModel == "ILCE-7RM5" ? "无法进入菜单时，A7R V 可使用 Multi 转接头启动恢复。" : "无法进入菜单时，A7 IV 可使用 Multi 转接头启动恢复。"))
+                        Text(t(model.guidedTitle)).font(.headline)
+                        Text(t(model.guidedDescription))
+                        if !model.guidedHardwareTested {
+                            Text(t("已完成离线适配，待实机测试。")).foregroundStyle(.secondary)
+                        }
                         DisclosureGroup(t("使用提示")) {
                             VStack(alignment: .leading, spacing: 8) {
                                 Text(t("改过固件的相机，直接从 SD 卡恢复旧版本可能会失败。如果目的是让相机恢复正常，建议优先使用同一台相机的正常全量备份。"))
@@ -2549,7 +2769,7 @@ private struct ContentView: View {
                             .fixedSize(horizontal: false, vertical: true)
                             .padding(.vertical, 6)
                         }
-                        Button(t("我已放入相机卡槽 1")) { model.choosePreparedSDCard() }
+                        Button(model.guidedSlotText(t("我已放入相机卡槽 1"))) { model.choosePreparedSDCard() }
                             .buttonStyle(.borderedProminent).disabled(model.busy)
                         Button(t("帮我放进存储卡")) { model.beginSDHelper() }.disabled(model.busy)
                     } else {
@@ -2575,7 +2795,7 @@ private struct ContentView: View {
                         }
                     }
                     if !model.sdPreparationMessage.isEmpty {
-                        Text(t(model.sdPreparationMessage)).foregroundStyle(.secondary)
+                        Text(model.guidedSlotText(t(model.sdPreparationMessage))).foregroundStyle(.secondary)
                     }
                 case .target:
                     Text(t("所选文件：") + (model.sdSourceDAT?.lastPathComponent ?? t("未选择")))
@@ -2594,25 +2814,25 @@ private struct ContentView: View {
                         .disabled(model.busy || model.sdSourceDAT == nil || model.sdVolume == nil ||
                                   (model.sdUsingCameraRoute && !model.sdCameraVolumeConfirmed))
                     if !model.sdPreparationMessage.isEmpty {
-                        Text(t(model.sdPreparationMessage)).foregroundStyle(.secondary)
+                        Text(model.guidedSlotText(t(model.sdPreparationMessage))).foregroundStyle(.secondary)
                     }
                 case .officialUpdate:
                     Text(t("在相机上更新")).font(.headline)
                     if model.sdArrivedFromHelper {
-                        Text(t(model.sdPreparationMessage))
+                        Text(model.guidedSlotText(t(model.sdPreparationMessage)))
                         Text(model.sdPackageLabel.isEmpty ? t("此 DAT 的机型与版本尚未识别，请按 Sony 下载页核对。") : model.sdPackageLabel)
                     }
                     Text(model.selectedSDCamera.name).foregroundStyle(.secondary)
                     Text(t(model.selectedSDCamera.updateInstructions))
                     Link(t("查看 Sony 针对当前版本的升级要求"), destination: model.selectedSDCamera.supportURL)
                 case .slot:
-                    Text(t(model.sdPreparationMessage))
+                    Text(model.guidedSlotText(t(model.sdPreparationMessage)))
                     if !model.sdCopyProofText.isEmpty {
                         Text(t(model.sdCopyProofText)).font(.caption).foregroundStyle(.secondary)
                     }
                     Text(t("复制完整不代表所选固件适用于相机恢复。"))
                         .foregroundStyle(.secondary)
-                    Button(t(model.sdUsingCameraRoute ? "确认卡仍在槽 1，继续" : "已插入卡槽 1，继续")) {
+                    Button(model.guidedSlotText(t(model.sdUsingCameraRoute ? "确认卡仍在槽 1，继续" : "已插入卡槽 1，继续"))) {
                         model.stockCardConfirmed = true
                         model.sdStep = .ready
                     }.buttonStyle(.borderedProminent).disabled(model.busy)
@@ -2635,7 +2855,7 @@ private struct ContentView: View {
                         priorStockOutcomeControls
                         if !model.taskMessage.isEmpty { Text(t(model.taskMessage)).foregroundStyle(.secondary) }
                     } else {
-                        Toggle(t(model.sdCameraModel == "ILCE-7RM5" ? "我确认相机是 A7R V（ILCE-7RM5）" : "我确认相机是 A7M4（ILCE-7M4）"), isOn: $model.stockModelConfirmed)
+                        Toggle(t(model.guidedModelConfirmation), isOn: $model.stockModelConfirmed)
                         Toggle(t("相机电量充足，电脑保持唤醒"), isOn: $model.stockPowerConfirmed)
                         Text(t(model.controlVerified ? "Multi 转接头已验证" : "请先检查 Multi 转接头"))
                             .foregroundStyle(.secondary)
@@ -2650,6 +2870,7 @@ private struct ContentView: View {
                 if model.sdStep != .entry && !model.showStockCompletionButton {
                     Button(t("返回")) { model.backSDStep() }.disabled(model.busy)
                 }
+                }
             }.frame(maxWidth: .infinity, alignment: .leading)
         }
     }
@@ -2657,6 +2878,7 @@ private struct ContentView: View {
     private var backupPage: some View {
         GroupBox(t("备份相机")) {
             VStack(alignment: .leading, spacing: 12) {
+                if !model.storageModelSupported { Text(t("此机型暂不支持全量备份或从备份恢复。")).foregroundStyle(.secondary) }
                 Text(t("备份进度按本机实测时间估算，验证完成后显示 100%。"))
                 HStack {
                     Text(model.outputDirectory?.path ?? t("尚未选择保存位置")).lineLimit(1)
@@ -2668,7 +2890,7 @@ private struct ContentView: View {
                 Toggle(t("相机电量充足，电脑保持唤醒"), isOn: $model.powerConfirmed)
                 Toggle(t("保存位置有足够空间"), isOn: $model.spaceConfirmed)
                 Button(t("只检查 Multi 转接头")) { model.probeControlForTask() }.disabled(model.busy)
-                Button(t("开始备份")) { model.startBackup() }.buttonStyle(.borderedProminent).disabled(model.busy)
+                Button(t("开始备份")) { model.startBackup() }.buttonStyle(.borderedProminent).disabled(model.busy || !model.storageModelSupported)
                 if let started = model.backupStartedAt {
                     TimelineView(.periodic(from: .now, by: 1)) { context in
                         let stop = model.backupFinishedAt ?? context.date
@@ -2696,7 +2918,7 @@ private struct ContentView: View {
             VStack(alignment: .leading, spacing: 12) {
                 HStack {
                     Text(model.restoreTarget?.path ?? t("尚未选择备份")).lineLimit(1)
-                    Button(t("选择要恢复的备份…")) { chooseDirectory { model.selectRestoreTarget($0) } }
+                    Button(t("选择要恢复的备份…")) { chooseDirectory { model.resolveRestoreTarget($0) } }
                 }
                 Text(t("可选择 snapshot 文件夹或备份任务文件夹。"))
                     .font(.caption).foregroundStyle(.secondary)
@@ -2846,6 +3068,13 @@ private struct ContentView: View {
                     "\(label): latest line glyphs are visible")
             cases += 1
         }
+        let capabilityModel = RecoveryModel()
+        capabilityModel.loadSDModels()
+        let capabilityDeadline = Date().addingTimeInterval(8)
+        while !capabilityModel.sdModelsLoaded && Date() < capabilityDeadline {
+            RunLoop.main.run(mode: .default, before: Date().addingTimeInterval(0.02))
+        }
+        require(capabilityModel.guidedSDModels.count >= 7, "guided metadata loaded")
         let longSession = RecoveryModel()
         longSession.page = .stock
         longSession.sdStep = .ready
@@ -2886,6 +3115,23 @@ private struct ContentView: View {
                     .frame(width: 300, alignment: .leading))
                 require(paragraph.fittingSize.width <= 301 && paragraph.fittingSize.height > 20,
                         "\(language): long workflow instructions wrap")
+            }
+            for id in capabilityModel.guidedSDModels.keys.sorted() {
+                let model = RecoveryModel()
+                model.guidedSDModels = capabilityModel.guidedSDModels
+                model.sdCameraModel = id
+                model.page = .stock
+                model.logs = pageLog
+                for step in [SDStep.entry, .ready] {
+                    model.sdStep = step
+                    for size in [NSSize(width: 900, height: 640), NSSize(width: 1200, height: 900)] {
+                        checkLayout(model, size, "guided/\(id)/\(language)/\(step)")
+                    }
+                }
+                if language == AppLanguage.english {
+                    require(!translatedText(model.guidedModelConfirmation, language: language).contains("确认"), "guided confirmation translated")
+                    require(!translatedText(model.guidedTitle, language: language).contains("引导"), "guided title translated")
+                }
             }
             for page in Page.allCases {
                 for state in ["idle", "busy", "busy_indeterminate", "busy_nor", "success", "success_nor", "failure"] {
@@ -3334,11 +3580,83 @@ private struct ContentView: View {
                     "https://bluepotato.shop/a7r5images.html",
                   SDCamera.models.first(where: { $0.id == "ILCE-7M4" })?.firmwareDownloadsURL?.absoluteString ==
                     "https://bluepotato.shop/a74images.html",
-                  SDCamera.models.count == 11,
-                  Set(SDCamera.models.map(\.id)).count == 11 else {
+                  SDCamera.models.count == 12,
+                  Set(SDCamera.models.map(\.id)).count == 12 else {
                 throw NSError(domain: "SDCopyProof", code: 5)
             }
-            for camera in SDCamera.models where !camera.supportsAdapterRecovery {
+            model.loadSDModels()
+            let modelsDeadline = Date().addingTimeInterval(8)
+            while !model.sdModelsLoaded && Date() < modelsDeadline {
+                RunLoop.main.run(mode: .default, before: Date().addingTimeInterval(0.02))
+            }
+            guard model.guidedSDModels.count >= 7 else { throw NSError(domain: "GuidedModels", code: 1) }
+            setenv("CAMERA_RECOVERY_FAKE_SCENARIO", "guided_models", 1)
+            for id in model.guidedSDModels.keys.sorted() where id != "ILCE-7M3" {
+                model.sdCameraModel = id
+                guard model.supportsAdapterRecovery, model.connectionCameraModel == id,
+                      model.guidedModelConfirmation.contains(id),
+                      model.guidedHardwareTested == ["ILCE-7M4", "ILCE-7RM5"].contains(id),
+                      model.guidedCardSlot == (id == "ILME-FX6" ? "B" : "1") else {
+                    throw NSError(domain: "GuidedModels", code: 2)
+                }
+                model.checkConnection()
+                while model.busy && Date() < modelsDeadline {
+                    RunLoop.main.run(mode: .default, before: Date().addingTimeInterval(0.02))
+                }
+                model.prepareCameraCardConnection()
+                while model.busy && Date() < modelsDeadline {
+                    RunLoop.main.run(mode: .default, before: Date().addingTimeInterval(0.02))
+                }
+                model.choosePreparedSDCard()
+                guard model.sdStep == .ready else { throw NSError(domain: "GuidedModels", code: 3) }
+                model.stockModelConfirmed = true
+                model.stockPowerConfirmed = true
+                model.controlVerified = true
+                model.startStock()
+                while model.busy && Date() < modelsDeadline {
+                    RunLoop.main.run(mode: .default, before: Date().addingTimeInterval(0.02))
+                }
+                let guidedRequests = try String(contentsOf: requestLog, encoding: .utf8).split(separator: "\n")
+                    .compactMap { try? JSONSerialization.jsonObject(with: Data($0.utf8)) as? [String: Any] }
+                let prepared = guidedRequests.last { $0["action"] as? String == "prepare" }
+                guard (prepared?["inputs"] as? [String: Any])?["camera_model"] as? String == id,
+                      model.showStockConfirmation else { throw NSError(domain: "GuidedModels", code: 4) }
+                model.runStock()
+                while model.busy && Date() < modelsDeadline {
+                    RunLoop.main.run(mode: .default, before: Date().addingTimeInterval(0.02))
+                }
+                let completedRequests = try String(contentsOf: requestLog, encoding: .utf8).split(separator: "\n")
+                    .compactMap { try? JSONSerialization.jsonObject(with: Data($0.utf8)) as? [String: Any] }
+                for action in ["connection_enter_ram", "prepare_card_connection", "stock_plan", "stock_run"] {
+                    guard completedRequests.last(where: { $0["action"] as? String == action })?["camera_model"] as? String == id else {
+                        throw NSError(domain: "GuidedModels", code: 5)
+                    }
+                }
+            }
+            model.controlVerified = true
+            model.sdCameraModel = "ILCE-7M3"
+            guard !model.controlVerified, model.connectionCameraModel == "ILCE-7M3",
+                  model.usbFirmwareRecovery, model.supportsAdapterRecovery else {
+                throw NSError(domain: "M3ModelSelection", code: 1)
+            }
+            model.usbFirmware = URL(fileURLWithPath: "/tmp/original-M3.DAT")
+            model.stockModelConfirmed = true
+            model.stockPowerConfirmed = true
+            model.stockCardConfirmed = false
+            model.controlVerified = true
+            model.startStock()
+            let usbDeadline = Date().addingTimeInterval(8)
+            while model.busy && Date() < usbDeadline { RunLoop.main.run(mode: .default, before: Date().addingTimeInterval(0.02)) }
+            let usbRequests = try String(contentsOf: requestLog, encoding: .utf8).split(separator: "\n")
+                .compactMap { try? JSONSerialization.jsonObject(with: Data($0.utf8)) as? [String: Any] }
+            let usbInputs = usbRequests.last(where: { $0["action"] as? String == "prepare" })?["inputs"] as? [String: Any] ?? [:]
+            guard usbInputs["camera_model"] as? String == "ILCE-7M3",
+                  usbInputs["recovery_transport"] as? String == "usb",
+                  usbInputs["dat"] as? String == "/tmp/original-M3.DAT",
+                  usbInputs["sd_ready"] == nil, usbInputs["sd_preparation_receipt"] == nil else {
+                throw NSError(domain: "M3FirmwareInputs", code: 1)
+            }
+            for camera in SDCamera.models where model.guidedSDModels[camera.id] == nil && camera.id != "ILCE-7M3" {
                 model.sdStep = .entry
                 model.sdCameraModel = camera.id
                 model.choosePreparedSDCard()
@@ -4024,7 +4342,7 @@ private struct LanguageSelectionView: View {
     @StateObject private var model = RecoveryModel()
     @AppStorage(AppLanguage.preference) private var language = ""
     var body: some Scene {
-        WindowGroup {
+        WindowGroup("CamRecovery15") {
             if !needsLanguageSelection(language) {
                 ContentView(model: model)
             } else {

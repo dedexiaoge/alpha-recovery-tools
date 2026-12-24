@@ -14,14 +14,17 @@ from typing import Callable
 from uuid import uuid4
 
 from . import board_install, snapshot, decrypt_snapshot, scoped_restore_plan
-from .bridge import Bridge, RamPayloadNotReady, list_ports
+from . import ram_payloads as ram
+from . import m3_package, m3_recovery
+from .bridge import ARM32_SENDER, Bridge, RamPayloadNotReady, list_ports
 from .stock_sd import (STOCK_DAT_SHA256, PROFILE as STOCK_PROFILE,
                        file_sha256, inspect_sd_environment)
 from .stock_trigger import build as build_stock_trigger, _verify_sdm2 as verify_stock_sdm2
 from .stock_profiles import CATALOG as STOCK_CATALOG, inspect_package, package_for_hash
 from .stock_common import StockRecoveryError
+from .sd_models import SUPPORTED_GUIDED_MODELS, get_sd_model
 from .transport import (FastbootTransport, FastbootError, FastbootEnumerationUnavailable,
-                        USBReadError, observe_normal_camera_usb)
+                        StageOnePending, USBReadError, observe_normal_camera_usb)
 from .restore_session import IdleUSBSession, HostWorkCancelled
 from .updater_restore import (build_plan as build_updater_plan, validate_settings,
                               SDM2_SECTOR0_SHA256, OEM_SHA256, CURRENT_SHA256,
@@ -241,6 +244,7 @@ def _result(job_dir: Path, status: str, summary: str, next_action: str,
     if kind == "stock_sd_recovery":
         pin = Path(job_dir) / "stock-composite-plan.json"
         task = json.loads(task_file.read_text())
+        result["recovery_transport"] = task.get("inputs", {}).get("recovery_transport", "sd")
         if pin.is_file() and tx.digest(pin) == task.get("composite_plan_digest"):
             plan = json.loads(pin.read_text())
             result.update({key: plan.get(key) for key in
@@ -340,35 +344,124 @@ def _backup_reentry_checkpoint(folder: Path) -> None:
     snapshot.resume_anchors(folder, receipt)
 
 
+def _check_model_scope(kind, inputs):
+    model = inputs.get("camera_model", "ILCE-7M4")
+    if kind not in ("stock_sd_recovery", "board_install") and model not in ("ILCE-7M4", "ILCE-7RM5", "ILCE-7M3"):
+        raise ValueError(f"{model} is only available for guided SD recovery")
+    if kind == "stock_sd_recovery" and model not in ("ILCE-7M4", "ILCE-7RM5") and inputs.get("payload"):
+        raise ValueError("This guided model requires its pinned RAM payload")
+
+
 def _task(job_dir: Path) -> dict:
     task = json.loads((Path(job_dir) / "task.json").read_text())
     if task.get("kind") not in KINDS:
         raise ValueError("unknown task kind")
+    _check_model_scope(task["kind"], task.get("inputs", {}))
     return task
 
 
+def _prepared_stock_dat(task: dict) -> str | None:
+    # plan_digest becomes the settings manifest digest after preflight. Keep
+    # the original DAT identity independently, including for older saved tasks.
+    package = task.get("target_package") or {}
+    return task.get("prepared_dat_sha256",
+                    package.get("sha256") if task["inputs"].get("dat") else None)
+
+
+def _m3_usb(task):
+    return (task.get("kind") == "stock_sd_recovery" and
+            task.get("inputs", {}).get("camera_model") == m3_package.MODEL)
+
+
+def _check_stock_manifest(task: dict, manifest: dict, *, updater: bool):
+    selected = task["inputs"].get("camera_model", "ILCE-7M4")
+    metadata = manifest.get("metadata", {})
+    proof = metadata.get("source_proof", {})
+    if _m3_usb(task) and metadata.get("recovery_transport") != "usb":
+        raise ValueError("M3 requires a fresh USB recovery plan")
+    if updater:
+        # Early repair manifests put the model only in the reconstruction
+        # proof. Archived whole-image repairs without either field were M4.
+        recorded = metadata.get("camera_model", proof.get("camera_model", "ILCE-7M4"))
+        if recorded != selected or proof.get("camera_model", selected) != selected:
+            raise ValueError("updater stage camera model differs from the selected model")
+    elif metadata.get("camera_model", selected) != selected:
+        raise ValueError("stock transaction camera model differs from the selected model")
+    expected = _prepared_stock_dat(task)
+    if expected is not None:
+        dat = _path(task["inputs"]["dat"])
+        if (not any(Path(pin["path"]) == dat and pin["sha256"] == expected
+                    for pin in manifest["input_files"]) or
+                proof.get("dat_sha256", expected) != expected):
+            raise ValueError("stock transaction does not pin the prepared DAT")
+
+
+def _check_stock_inputs(job_dir: Path, task: dict):
+    inputs = task["inputs"]
+    selected = inputs.get("camera_model", "ILCE-7M4")
+    if _m3_usb(task) and (inputs.get("recovery_transport") != "usb" or
+                          not inputs.get("dat") or inputs.get("sd_ready") or
+                          task.get("sd_preparation_evidence") or not task.get("target_package")):
+        raise ValueError("M3 requires a verified USB firmware package")
+    if task.get("prepared_camera_model", selected) != selected:
+        raise ValueError("prepared camera model differs from the selected model")
+    receipt = task.get("sd_preparation_evidence")
+    if receipt is not None:
+        path = _path(receipt["receipt_path"])
+        if tx.digest(path) != receipt["receipt_sha256"]:
+            raise ValueError("Prepared SD card receipt changed")
+        saved = json.loads(path.read_text(encoding="utf-8"))
+        if (saved.get("source_sha256") != receipt["source_sha256"] or
+                saved.get("target_sha256") != receipt["source_sha256"]):
+            raise ValueError("Prepared SD card receipt hash differs from the task")
+        if saved.get("selected_camera_model") and saved["selected_camera_model"] != selected:
+            raise ValueError("Prepared SD card receipt model differs from the selected model")
+    dat = inputs.get("dat")
+    expected = _prepared_stock_dat(task)
+    if expected is not None:
+        if not dat or tx.digest(_path(dat)) != expected:
+            raise ValueError("Selected DAT differs from the prepared DAT")
+        if receipt is not None and receipt["source_sha256"] != expected:
+            raise ValueError("Selected DAT differs from the prepared card receipt")
+    elif dat and "prepared_dat_sha256" in task:
+        raise ValueError("Selected DAT was not present when the task was prepared")
+    for folder, updater in ((job_dir / "updater-stage", True), (job_dir, False)):
+        path = folder / "manifest.json"
+        if path.exists():
+            _check_stock_manifest(task, json.loads(path.read_text()), updater=updater)
+
+
 def _check_manifest_pin(job_dir: Path, task: dict):
+    if task.get("kind") == "stock_sd_recovery":
+        _check_stock_inputs(Path(job_dir), task)
     manifest = Path(job_dir) / "manifest.json"
     diagnostic = Path(job_dir) / "diagnostic-plan.json"
     pinned = manifest if manifest.exists() else diagnostic if diagnostic.exists() else None
+    if pinned is None:
+        return
+    pinned_digest = tx.digest(pinned)
+    if pinned_digest == task.get("plan_digest"):
+        return
     # Stock candidate preparation writes its transaction before updating the
     # task index. A crash in that gap must be recoverable without rereading or
     # regenerating a different candidate. Rehash every transaction input first.
-    if (pinned == manifest and task.get("kind") == "stock_sd_recovery" and
-            task.get("plan_digest") in {*STOCK_CATALOG["packages"], SD_READY_PLAN_DIGEST}):
+    dat = task.get("inputs", {}).get("dat")
+    stock_input_pin = task.get("plan_digest") == SD_READY_PLAN_DIGEST
+    if pinned == manifest and task.get("kind") == "stock_sd_recovery" and dat:
+        stock_input_pin = tx.digest(_path(dat)) == task.get("plan_digest")
+    if pinned == manifest and task.get("kind") == "stock_sd_recovery" and stock_input_pin:
         reviewed, _ = tx.load(job_dir)
         if reviewed.get("kind") != "stock_sd_recovery" or not reviewed.get("reboot"):
             raise ValueError("unexpected stock transaction at index recovery")
-        dat = task["inputs"].get("dat")
         if dat and not any(Path(pin["path"]) == _path(dat) and
                            pin["sha256"] == task["plan_digest"]
                            for pin in reviewed["input_files"]):
             raise ValueError("stock transaction does not pin the reviewed DAT")
         if not dat and task["inputs"].get("sd_ready") is not True:
-            raise ValueError("stock transaction lacks SD slot 1 user confirmation")
+            raise ValueError("stock transaction lacks camera card user confirmation")
         task["plan_digest"] = tx.digest(manifest)
         tx.durable_json(Path(job_dir) / "task.json", task)
-    if pinned is not None and tx.digest(pinned) != task.get("plan_digest"):
+    if pinned_digest != task.get("plan_digest"):
         raise ValueError("task plan differs from prepared plan digest")
 
 
@@ -390,7 +483,7 @@ def _restore_snapshot_folder(selected: Path) -> Path:
 def _inputs(values: dict) -> dict:
     result = {}
     for name, value in values.items():
-        result[name] = str(_path(value)) if name not in ("port", "sd_ready", "restore_profile", "camera_model") and value else value
+        result[name] = str(_path(value)) if name not in ("port", "sd_ready", "restore_profile", "camera_model", "recovery_transport") and value else value
     return result
 
 
@@ -468,6 +561,12 @@ def _validated_stock_sources(inputs: dict) -> tuple[Path | None, Path | None]:
     return updater, settings
 
 
+def _m3_result(job_dir, status, summary, next_action, **fields):
+    common = {key: fields.pop(key) for key in tuple(fields)
+              if key in {"confirmation", "plan_digest", "capability_verified", "control_ping_verified"}}
+    return {**_result(job_dir, status, summary, next_action, **common), **fields}
+
+
 class Backend:
     """Stable four-action API for UI/worker callers."""
 
@@ -482,6 +581,7 @@ class Backend:
 
     def connection_probe(self, progress: Progress | None = None, *, camera_model="ILCE-7M4") -> dict:
         """Inspect control and DATA USB independently; never reset either device."""
+        paired = ram.uses_pair(camera_model)
         emit(progress, "control", "Checking RP2040 CDC or BOOTSEL")
         control = {"status": "MISSING", "ports": [], "port": None,
                    "ping": None, "bootsel_volumes": [], "message": "RP2040 board not found"}
@@ -498,9 +598,10 @@ class Backend:
                 control["port"] = ports[0]
                 try:
                     with Bridge(ports[0]) as bridge:
-                        response = bridge.ping()
+                        response = bridge.ping(arm32=True) if paired else bridge.ping()
                     control["ping"] = response.decode("ascii", "replace")
-                    if response in board_install.KNOWN_PINGS:
+                    if response in board_install.expected_pings(camera_model) or (
+                            camera_model != m3_package.MODEL and paired and response == ARM32_SENDER):
                         control.update(status="READY", message="RP2040 bridge PING verified")
                     else:
                         control.update(status="ERROR", message="RP2040 CDC returned an unknown PING")
@@ -526,6 +627,11 @@ class Backend:
                         camera_usb_detected=True, mode="FASTBOOT", product=product,
                         short_read_bytes=512, short_read_sha256=sample_sha256,
                         message="Fastboot product and 512-byte read verified")
+        except StageOnePending as exc:
+            cleanup = getattr(exc, "usb_cleanup_error", None)
+            data.update(status="ERROR" if cleanup else "UNAVAILABLE", mode="STAGE1",
+                        fastboot_usb_enumerated=True, camera_usb_detected=True,
+                        message=f"ARM32 stage1 USB cleanup failed: {cleanup}" if cleanup else str(exc))
         except FastbootError as exc:
             if "unavailable" in str(exc):
                 try:
@@ -539,7 +645,7 @@ class Backend:
                                     camera_usb_detected=True, product=normal["product"],
                                     normal_usb_vid=normal["vid"], normal_usb_pid=normal["pid"],
                                     interface_classes=normal["interface_classes"],
-                                    message="ILCE-7M4 normal USB detected; RAM Fastboot is not active")
+                                    message=f"{camera_model} normal USB detected; RAM Fastboot is not active")
             else:
                 data.update(status="ERROR", fastboot_usb_enumerated=None,
                             message=str(exc))
@@ -551,6 +657,8 @@ class Backend:
             next_action = "Open Board Install for the detected RP2040 BOOTSEL volume"
         elif control["status"] != "READY":
             next_action = "Connect and verify the RP2040 control board before camera tasks"
+        elif data.get("mode") == "STAGE1":
+            next_action = data["message"]
         elif data["status"] in {"MSC", "NORMAL_USB"}:
             next_action = "Camera normal USB is detected; enter RAM Fastboot through an explicit camera task to verify the recovery data path"
         elif data["status"] != "READY":
@@ -562,7 +670,10 @@ class Backend:
                 "control": control, "data": data, "summary": "Independent control and DATA checks complete",
                 "next_action": next_action, "job_dir": None,
                 "requires_confirmation": False, "plan_digest": None,
-                "capability_verified": control["status"] == data["status"] == "READY"}
+                "capability_verified": control["status"] == data["status"] == "READY",
+                **({"normal_return_handled": True, "reboot_sent": False,
+                    "current_mode": "FASTBOOT" if data["status"] == "READY" else data.get("mode") or "UNKNOWN"}
+                   if camera_model == "ILCE-7M3" else {})}
 
     def connection_enter_ram(self, *, confirmed: bool = False,
                              progress: Progress | None = None, camera_model="ILCE-7M4") -> dict:
@@ -574,23 +685,36 @@ class Backend:
         if confirmed is not True:
             return {"kind": "connection_probe", "status": "NO_WRITE",
                     "summary": "RAM entry was not confirmed", "next_action": "Confirm the explicit camera mode change first",
-                    "requires_confirmation": True, "capability_verified": False}
+                    "requires_confirmation": True, "capability_verified": False,
+                    **({"normal_return_handled": True, "reboot_sent": False,
+                        "current_mode": "UNKNOWN"} if camera_model == "ILCE-7M3" else {})}
         before = self.connection_probe(progress, camera_model=camera_model)
         if before["data"]["status"] == "READY":
             return before
         if before["control"]["status"] != "READY" or before["data"]["status"] not in {"MSC", "NORMAL_USB", "UNAVAILABLE"}:
             return before
-        if not DEFAULT_PAYLOAD.is_file() or tx.digest(DEFAULT_PAYLOAD) != CONNECTION_PAYLOAD_SHA256:
+        paired = ram.uses_pair(camera_model)
+        pins = ram.pair_metadata(camera_model) if paired else {"payload_sha256": CONNECTION_PAYLOAD_SHA256}
+        try:
+            if paired:
+                ram.load_pair(camera_model)
+            elif not DEFAULT_PAYLOAD.is_file() or tx.digest(DEFAULT_PAYLOAD) != CONNECTION_PAYLOAD_SHA256:
+                raise ValueError("ARM64 RAM payload missing or changed")
+        except (OSError, ValueError):
             return {**before, "status": "NO_WRITE", "capability_verified": False,
                     "summary": "Pinned RAM payload is missing or changed",
                     "next_action": "Use an intact local application package before trying again"}
         try:
-            with self._transport({"inputs": {"camera_model": camera_model}, "payload_sha256": CONNECTION_PAYLOAD_SHA256},
+            with self._transport({"inputs": {"camera_model": camera_model}, **pins},
                                  progress):
                 pass
         except Exception as exc:
             detail = str(exc)
-            if "did not report fastboot ready" in detail:
+            if paired:
+                stage = "ARM32_RAM_ENTRY_INCOMPLETE"
+                next_action = ("Check MULTI and DATA connections, then run a read-only check. "
+                               "The candidate ROM token and paired payload are unverified on this model.")
+            elif "did not report fastboot ready" in detail:
                 stage = "UART_NOT_READY"
                 next_action = "Check camera power and MULTI connection before a new explicit attempt"
             elif "did not enumerate after bridge load" in detail:
@@ -608,6 +732,14 @@ class Backend:
     def _transport(self, task: dict, progress: Progress | None, *, force_bridge: bool = False,
                    allow_bridge: bool = True):
         camera_model = task["inputs"].get("camera_model", "ILCE-7M4")
+        paired = ram.uses_pair(camera_model)
+        if task.get("kind"):
+            _check_model_scope(task["kind"], task["inputs"])
+        if paired:
+            pins = ram.pair_metadata(camera_model)
+            if task["inputs"].get("payload") or any(
+                    task.get(key) != pins[key] for key in ("payload_sha256", "stage2_sha256")):
+                raise RuntimeError("pinned ARM32 RAM pair differs from task")
         from .card_connection import native_writer_blockers
         blocked = native_writer_blockers()
         if blocked:
@@ -615,6 +747,11 @@ class Backend:
         if not force_bridge:
             try:
                 return self._camera_transport(camera_model)
+            except StageOnePending as exc:
+                if not paired or not allow_bridge or getattr(exc, "usb_cleanup_error", None):
+                    raise
+                emit(progress, "bridge", "Checking running ARM32 stage1 before the paired USB handoff")
+                return self.transport_factory(camera_model=camera_model, handoff=ram.load_pair(camera_model))
             except FastbootError as exc:
                 if not tx._fragment_transport_unavailable(exc):
                     raise
@@ -630,17 +767,21 @@ class Backend:
             if len(ports) != 1:
                 raise RuntimeError("one RP2040 bridge port is required to enter RAM Fastboot")
             port = ports[0]
-        payload = _path(inputs.get("payload") or DEFAULT_PAYLOAD)
+        if paired:
+            return self._enter_paired(port, camera_model, progress)
+        payload = _path(inputs.get("payload") or DEFAULT_PAYLOAD).read_bytes()
         expected = task.get("payload_sha256")
-        if expected is not None and tx.digest(payload) != expected:
+        actual = hashlib.sha256(payload).hexdigest()
+        if ((expected is not None and actual != expected) or
+                (camera_model not in ("ILCE-7M4", "ILCE-7RM5") and actual != CONNECTION_PAYLOAD_SHA256)):
             raise RuntimeError("pinned RAM payload changed")
         emit(progress, "bridge", "Entering camera RAM Fastboot")
-        trace = _BridgeDiagnostic(port, payload.read_bytes())
+        trace = _BridgeDiagnostic(port, payload)
         uart_ready = None
         outcome = "bridge_incomplete"
         try:
             with Bridge(port) as bridge:
-                bridge.boot_payload(payload.read_bytes(), on_stage=trace.stage, on_uart=trace.uart)
+                bridge.boot_payload(payload, on_stage=trace.stage, on_uart=trace.uart)
                 emit(progress, "bridge_upload", "Bridge acknowledged reset and every RAM payload record")
                 uart_ready = bridge.wait_uart(b"fastboot ready", 25, on_uart=trace.uart)
             if not uart_ready:
@@ -676,6 +817,45 @@ class Backend:
             emit(progress, "bridge_diagnostic",
                  f"Bridge UART bytes={trace.uart_bytes}, marker={uart_ready}, result={outcome}; receipt={receipt}")
 
+    def _enter_paired(self, port, camera_model, progress):
+        pair = ram.load_pair(camera_model)
+        emit(progress, "bridge", f"{camera_model} paired RAM Fastboot entry" +
+             (" (verified M3 Multi route)" if camera_model == "ILCE-7M3" else " (experimental model route)"))
+        trace = _BridgeDiagnostic(port, pair.stage1)
+        outcome = "bridge_incomplete"
+        try:
+            trace.stage("stage2_sha256", ram.pair_metadata(camera_model)["stage2_sha256"].encode())
+            with Bridge(port) as bridge:
+                bridge.boot_arm32(pair.stage1, camera_model=camera_model, on_stage=trace.stage)
+            emit(progress, "bridge_upload", "ARM32 serial transfer complete. Keep DATA USB connected "
+                 "while the host checks stage1 and loads the paired stage2.")
+            # Stage1 waits up to 30 seconds for a VBUS transition before
+            # starting its USB controller when DATA is already connected.
+            deadline = time.monotonic() + (90 if camera_model == "ILCE-7M3" else 50)
+            while time.monotonic() < deadline:
+                try:
+                    found = self.transport_factory(camera_model=camera_model, handoff=pair)
+                except FastbootError as exc:
+                    if not tx._fragment_transport_unavailable(exc):
+                        raise
+                    time.sleep(0.25)
+                    continue
+                outcome = "arm32_stage2_verified"
+                return found
+            raise FastbootEnumerationUnavailable(
+                "ARM32 stage1 USB did not enumerate. The candidate ROM token and hardware route are unverified.")
+        except BaseException as exc:
+            outcome = type(exc).__name__
+            raise
+        finally:
+            receipt = trace.finish(marker=None, outcome=outcome)
+            try:
+                emit(progress, "bridge_diagnostic", f"ARM32 RAM entry {outcome}. Receipt {receipt}")
+            except Exception:
+                # A disconnected UI must not mask the original exception or
+                # prevent the caller taking ownership of an open USB handle.
+                pass
+
     def _factory(self, task: dict, progress: Progress | None):
         return lambda: self._transport(task, progress)
 
@@ -686,6 +866,112 @@ class Backend:
     def _stock_factory(self, job_dir: Path, task: dict, progress: Progress | None):
         return lambda: self._stock_transport(job_dir, task, progress)
 
+    @staticmethod
+    def _m3_storage_task(task):
+        return (task.get("inputs", {}).get("camera_model") == "ILCE-7M3" and
+                task.get("kind") in ("full_backup", "scoped_restore"))
+
+    def _m3_prepare_storage(self, kind, inputs, output_dir, progress):
+        from . import m3_storage
+        inputs = dict(inputs)
+        target_pin = None
+        if kind == "scoped_restore":
+            target, _ = m3_storage.validate_snapshot(inputs["target_snapshot"], progress)
+            inputs["target_snapshot"] = str(target)
+            target_pin = tx.digest(target / "snapshot.json")
+        output_dir.mkdir(mode=0o700, parents=True, exist_ok=False)
+        plan_digest = hashlib.sha256(json.dumps({"kind": kind, "model": "ILCE-7M3",
+                                                "target": target_pin}, sort_keys=True).encode()).hexdigest()
+        task = {"schema": "camera-task-v1", "kind": kind, "inputs": inputs,
+                "created_utc": datetime.now(timezone.utc).isoformat(),
+                "plan_digest": plan_digest, "capability_verified": True,
+                "m3_raw_storage": True, "target_snapshot_sha256": target_pin,
+                **ram.pair_metadata("ILCE-7M3")}
+        tx.durable_json(output_dir / "task.json", task)
+        return _m3_result(output_dir, "READY", "M3 raw eMMC task prepared",
+                       "Check the selected model and start", confirmation=True,
+                       plan_digest=plan_digest, capability_verified=True, camera_model="ILCE-7M3")
+
+    @staticmethod
+    def _m3_progress(progress):
+        def report(event):
+            row = dict(event)
+            total = row.get("total", 0)
+            if "bytes" in row:
+                row.update(bytes_done=row["bytes"], bytes_total=total)
+            if total:
+                row["fraction"] = min(1.0, (row.get("processed", row.get("bytes", 0))) / total)
+            if row.get("stage") == "restore_write":
+                row.update(processed_fragments=row.get("processed", 0), planned_fragments=total,
+                           verified_fragments=row.get("verified", 0), failed_fragments=row.get("failed", 0))
+            if progress:
+                progress(row)
+        return report
+
+    def _m3_finish_storage(self, job_dir, task, result, progress):
+        """One durable exit intent; never reset/re-enter after an uncertain reboot."""
+        result.update(normal_return_handled=True, camera_model="ILCE-7M3")
+        path = job_dir / "m3-return-normal.json"
+        if path.exists():
+            result["normal_mode_status"] = json.loads(path.read_text()).get("status", "UNKNOWN")
+            return result
+        state = {"status": "REBOOT_PENDING_UNKNOWN", "reboot_may_have_occurred": False}
+        transport = None
+        try:
+            transport = self._transport(task, progress, allow_bridge=False)
+            state["reboot_may_have_occurred"] = True
+            tx.durable_json(path, state)
+            emit(progress, "return_normal", "Returning M3 to normal camera mode")
+            transport.reboot()
+            state["status"] = "REBOOT_ACKNOWLEDGED"
+            tx.durable_json(path, state)
+        except Exception as exc:
+            state.update(status="NEEDS_USER_ACTION", error=str(exc))
+            tx.durable_json(path, state)
+        finally:
+            if transport is not None:
+                try:
+                    transport.close()
+                except Exception as exc:
+                    # A released/re-enumerated USB device can fail cleanup after
+                    # acknowledging reboot. Preserve the verified storage result
+                    # and durable one-shot reboot outcome instead of retrying it.
+                    state["cleanup_error"] = str(exc)
+                    tx.durable_json(path, state)
+        result.update(normal_mode_status=state["status"], reboot_sent=state["reboot_may_have_occurred"])
+        if state.get("cleanup_error"):
+            result["normal_return_cleanup_error"] = state["cleanup_error"]
+        return result
+
+    def _m3_apply_backup(self, job_dir, task, progress):
+        from . import m3_storage
+        try:
+            saved = m3_storage.backup(job_dir / "snapshot", lambda reason: self._transport(task, progress),
+                                      self._m3_progress(progress))
+            return {**_result(job_dir, saved["status"], saved["message"], "Verify saved backup files"),
+                    **saved, "normal_return_handled": True, "capability_verified": True}
+        except Exception as exc:
+            return _m3_result(job_dir, "INCOMPLETE", str(exc), "Select this backup task to retry remaining chunks",
+                           camera_model="ILCE-7M3", normal_return_handled=True)
+
+    def _m3_restore_storage(self, job_dir, task, progress):
+        from . import m3_storage
+        target = _path(task["inputs"]["target_snapshot"])
+        try:
+            if tx.digest(target / "snapshot.json") != task["target_snapshot_sha256"]:
+                raise ValueError("Selected M3 snapshot manifest changed after preparation")
+            saved = m3_storage.restore(target, job_dir, lambda reason: self._transport(task, progress),
+                                       self._m3_progress(progress))
+            result = {**_result(job_dir, saved["status"], saved["message"], "Check camera functions and version"),
+                      **saved, "normal_return_handled": True, "capability_verified": True}
+            if saved["status"] == "VERIFIED":
+                result = self._m3_finish_storage(job_dir, task, result, progress)
+            return result
+        except Exception as exc:
+            return _m3_result(job_dir, "INCOMPLETE", str(exc),
+                           "Select the same backup to create a new restore task",
+                           camera_model="ILCE-7M3", normal_return_handled=True, nor_status="NOT_REQUIRED")
+
     def prepare(self, kind: str, inputs: dict, output_dir: Path,
                 progress: Progress | None = None) -> dict:
         if kind not in KINDS:
@@ -694,6 +980,9 @@ class Backend:
         if output_dir.exists():
             raise FileExistsError(f"new task directory required: {output_dir}")
         inputs = _inputs(inputs)
+        _check_model_scope(kind, inputs)
+        if inputs.get("camera_model") == "ILCE-7M3" and kind in ("full_backup", "scoped_restore"):
+            return self._m3_prepare_storage(kind, inputs, output_dir, progress)
         if kind == "scoped_restore":
             inputs["target_snapshot"] = str(_restore_snapshot_folder(_path(inputs["target_snapshot"])))
             if inputs.get("restore_profile") not in (None, "capability"):
@@ -701,19 +990,30 @@ class Backend:
             inputs["restore_profile"] = "capability"
         emit(progress, "prepare", f"Checking {kind} inputs")
         if kind == "board_install":
-            uf2 = _path(inputs.get("uf2") or board_install.default_uf2())
-            review = board_install.validate_uf2(uf2)
+            board_model = get_sd_model(inputs.get("camera_model", "ILCE-7M4")).id
+            uf2 = _path(inputs.get("uf2") or board_install.default_uf2(board_model))
+            review = board_install.validate_uf2(uf2, camera_model=board_model)
             capability = True
             plan_digest = review["sha256"]
         elif kind == "stock_sd_recovery":
             camera_model = inputs.get("camera_model", "ILCE-7M4")
-            if camera_model not in ("ILCE-7M4", "ILCE-7RM5"):
+            if camera_model not in SUPPORTED_GUIDED_MODELS:
                 raise ValueError(f"SD adapter recovery is unsupported for {camera_model}")
-            if inputs.get("sd_ready") is not True and not inputs.get("dat"):
-                raise ValueError("Confirm official Sony BODYDATA.DAT is in camera SD slot 1")
-            package = ((inspect_package(_path(inputs["dat"]), camera_model=camera_model)
-                        if camera_model == "ILCE-7RM5" else inspect_package(_path(inputs["dat"])))
-                       if inputs.get("dat") else None)
+            model = get_sd_model(camera_model)
+            if inputs.get("recovery_transport", model.recovery_transport) != model.recovery_transport:
+                raise ValueError("Firmware transport does not match the selected camera model")
+            if model.recovery_transport == "usb":
+                inputs["recovery_transport"] = "usb"
+                if inputs.get("sd_ready") or inputs.get("sd_preparation_receipt") or not inputs.get("dat"):
+                    raise ValueError("Select the original ILCE-7M3 USB firmware package. SD recovery does not match this model.")
+                path, package = m3_package.prepare(_path(inputs["dat"]), output_dir)
+                inputs["dat"] = str(path)
+            else:
+                if inputs.get("sd_ready") is not True and not inputs.get("dat"):
+                    raise ValueError(f"Confirm official Sony BODYDATA.DAT is in camera SD slot {model.card_slot}")
+                package = (inspect_package(_path(inputs["dat"]),
+                                           **self._stock_model_options({"inputs": inputs}))
+                           if inputs.get("dat") else None)
             sd_receipt = None
             if inputs.get("sd_preparation_receipt"):
                 receipt_path = _path(inputs["sd_preparation_receipt"])
@@ -736,14 +1036,34 @@ class Backend:
                         not volume_id["mount_point"]):
                     raise ValueError("Selected SD preparation receipt is not a verified byte match")
                 prepared_package = package_for_hash(source_sha)
+                from .sd_card_prepare import package_metadata
+                metadata = package_metadata(source_sha, source_bytes)
+                selected_card_model = sd_receipt.get("selected_camera_model")
+                if ((metadata["model"] is not None and metadata["model"] != camera_model) or
+                        (selected_card_model and selected_card_model != camera_model)):
+                    raise ValueError("Prepared SD firmware does not match the selected camera model")
+                if package is not None and package["sha256"] != source_sha:
+                    raise ValueError("Selected DAT differs from the prepared card receipt")
+                if camera_model != "ILCE-7M4":
+                    prepared_package = ({"model": metadata["model"], "version": metadata["version"],
+                                         "bytes": source_bytes} if metadata["model"] else None)
                 if prepared_package is not None and prepared_package["bytes"] == source_bytes:
                     prepared_package = {"sha256": source_sha, **prepared_package}
-                    if package is not None and package["sha256"] != source_sha:
-                        raise ValueError("Selected DAT differs from the prepared card receipt")
                     package = package or prepared_package
+            if camera_model != "ILCE-7M4" and any(inputs.get(key) for key in ("oem_updater", "settings_baseline")):
+                raise ValueError("The archived whole-updater source route is only available for ILCE-7M4; "
+                                 "use the selected model's PE resource")
             _validated_stock_sources(inputs)
             plan_digest = package["sha256"] if inputs.get("dat") else SD_READY_PLAN_DIGEST
             capability = True
+            emit(progress, "stock_resources",
+                 (f"Verified Sony USB firmware for {model.id} version {package['version']}"
+                  if model.recovery_transport == "usb" else
+                  f"SD recovery model={model.id}; RAM platform={model.platform}; "
+                  f"PE reference={model.source_version}; card slot={model.card_slot}"),
+                 camera_model=model.id, platform=model.platform,
+                 reference_version=model.source_version, card_slot=model.card_slot,
+                 hardware_tested=model.hardware_tested)
         elif kind == "full_backup":
             plan_digest = None
             capability = True
@@ -792,15 +1112,24 @@ class Backend:
             capability = True
         output_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
         output_dir.chmod(0o700)
-        payload = _path(inputs.get("payload") or DEFAULT_PAYLOAD)
+        model = inputs.get("camera_model", "ILCE-7M4")
+        if ram.uses_pair(model):
+            pins = ram.pair_metadata(model)
+        elif kind == "stock_sd_recovery" and model not in ("ILCE-7M4", "ILCE-7RM5"):
+            pins = {"payload_sha256": CONNECTION_PAYLOAD_SHA256, "hardware_tested": False}
+        else:
+            payload = _path(inputs.get("payload") or DEFAULT_PAYLOAD)
+            pins = {"payload_sha256": tx.digest(payload) if payload.is_file() else None}
         task = {"schema": "camera-task-v1", "kind": kind, "inputs": inputs,
                 "created_utc": datetime.now(timezone.utc).isoformat(),
-                "payload_sha256": tx.digest(payload) if payload.is_file() else None,
+                **pins,
                 "plan_digest": plan_digest, "capability_verified": capability}
         if kind == "scoped_restore":
             task["validation_mode"] = scoped_restore_plan.FRAGMENT_VALIDATION_MODE
         if kind == "stock_sd_recovery":
             task["target_package"] = package
+            task["prepared_camera_model"] = camera_model
+            task["prepared_dat_sha256"] = package["sha256"] if inputs.get("dat") else None
         if kind == "stock_sd_recovery" and sd_receipt is not None:
             task["sd_preparation_evidence"] = {
                 "receipt_path": inputs["sd_preparation_receipt"],
@@ -837,7 +1166,11 @@ class Backend:
     @staticmethod
     def _stock_model_options(task):
         model = task["inputs"].get("camera_model", "ILCE-7M4")
-        return {"camera_model": model} if model == "ILCE-7RM5" else {}
+        return {"camera_model": model} if model != "ILCE-7M4" else {}
+
+    @staticmethod
+    def _stock_updater_size(task):
+        return get_sd_model(task["inputs"].get("camera_model", "ILCE-7M4")).updater_size
 
     def _stock_transaction(self, job_dir: Path, task: dict, transport,
                            *, updater_target: Path | None = None):
@@ -865,11 +1198,17 @@ class Backend:
         else:
             expected_updater = tx.digest(updater)
         trigger_updater = updater_target or updater
-        fragment, candidate, report = build_stock_trigger(settings.read_bytes(),
-                                                           trigger_updater.read_bytes(),
-                                                           _path(task["inputs"]["dat"]) if task["inputs"].get("dat") else None,
-                                                           expected_updater_sha256=expected_updater,
-                                                           **self._stock_model_options(task))
+        if _m3_usb(task):
+            candidate, report = m3_recovery.trigger(settings.read_bytes(), trigger_updater.read_bytes(),
+                                                    task["target_package"], expected_updater)
+        else:
+            _, candidate, report = build_stock_trigger(
+                settings.read_bytes(), trigger_updater.read_bytes(),
+                _path(task["inputs"]["dat"]) if task["inputs"].get("dat") else None,
+                expected_updater_sha256=expected_updater, **self._stock_model_options(task))
+        expected_dat = _prepared_stock_dat(task)
+        if expected_dat is not None and report.get("host_dat_sha256") != expected_dat:
+            raise ValueError("Trigger DAT differs from the prepared DAT")
         receipt = task.get("sd_preparation_evidence")
         receipt_inputs = []
         if receipt is not None:
@@ -885,19 +1224,25 @@ class Backend:
         target.write_bytes(candidate)
         target.chmod(0o600)
         tx.durable_json(inputs_dir / "stock-plan.json", report)
-        tx.prepare(job_dir, kind="stock_sd_recovery",
+        manifest = tx.prepare(job_dir, kind="stock_sd_recovery",
                    regions=[{"name": "nflasha2", "original": settings, "target": target}],
                    identity=[{"region": "nflasha", "bytes": 512,
                               "sha256": tx.digest(sector0)},
-                             {"region": "nflasha1", "bytes": UPDATER_SIZE,
+                             {"region": "nflasha1", "bytes": self._stock_updater_size(task),
                               "sha256": expected_updater}],
                    input_files=([_path(task["inputs"]["dat"])] if task["inputs"].get("dat") else []) +
                                receipt_inputs + [inputs_dir / "stock-plan.json"],
-                   reboot=True, metadata={"candidate_sha256": report["candidate_sha256"],
+                   reboot=True, metadata={"camera_model": task["inputs"].get("camera_model", "ILCE-7M4"),
+                                          "recovery_transport": task.get("inputs", {}).get("recovery_transport", "sd"),
+                                          "card_slot": get_sd_model(task["inputs"].get("camera_model", "ILCE-7M4")).card_slot,
+                                          "sd_user_confirmed": task["inputs"].get("sd_ready") is True,
+                                          "candidate_sha256": report["candidate_sha256"],
                                           "expected_sectors": report["sparse_sectors"],
                                           "preexisting_trigger_verified": not report["sparse_sectors"],
-                                          "sd_slot_1_user_confirmed": task["inputs"].get("sd_ready") is True,
+                                          "sd_slot_1_user_confirmed": (task["inputs"].get("sd_ready") is True and
+                                                                      get_sd_model(task["inputs"].get("camera_model", "ILCE-7M4")).card_slot == "1"),
                                           "sd_slot_1_file_verified_by_host": False})
+        _check_stock_manifest(task, manifest, updater=False)
 
     def _stock_updater_validator(self, task: dict, stage: Path):
         manifest = json.loads((stage / "manifest.json").read_text())
@@ -956,14 +1301,16 @@ class Backend:
         transport.read_region("nflasha", sector0, length=512)
         verify_stock_sdm2(sector0.read_bytes(), **self._stock_model_options(task))
         transport.read_region("nflasha1", updater)
-        if updater.stat().st_size != UPDATER_SIZE:
+        updater_size = self._stock_updater_size(task)
+        if updater.stat().st_size != updater_size:
             return _result(job_dir, "NO_WRITE",
-                           f"nflasha1 size mismatch: expected={UPDATER_SIZE} actual={updater.stat().st_size}",
+                           f"nflasha1 size mismatch: expected={updater_size} actual={updater.stat().st_size}",
                            "Review the updater partition size before another SD recovery attempt",
                            plan_digest=task["plan_digest"])
         live_hash = tx.digest(updater)
+        inspect_updater = m3_recovery.inspect_environment if _m3_usb(task) else inspect_sd_environment
         try:
-            environment = inspect_sd_environment(updater.read_bytes(), STOCK_PROFILE, **self._stock_model_options(task))
+            environment = inspect_updater(updater.read_bytes(), STOCK_PROFILE, **self._stock_model_options(task))
         except StockRecoveryError as exc:
             environment = None
             emit(progress, "stock_environment_check",
@@ -990,9 +1337,12 @@ class Backend:
         else:
             from .stock_updater_source import reconstruct
             try:
-                target_bytes, proof = reconstruct(updater.read_bytes(),
-                                                  _path(task["inputs"]["dat"]) if task["inputs"].get("dat") else None,
-                                                  **self._stock_model_options(task))
+                if _m3_usb(task):
+                    target_bytes, proof = m3_recovery.reconstruct(updater.read_bytes(), task["target_package"])
+                else:
+                    target_bytes, proof = reconstruct(updater.read_bytes(),
+                                                      _path(task["inputs"]["dat"]) if task["inputs"].get("dat") else None,
+                                                      **self._stock_model_options(task))
             except Exception as exc:
                 return _result(job_dir, "NO_WRITE",
                                f"Live updater cannot be reconstructed under reviewed profile: {exc}",
@@ -1003,9 +1353,9 @@ class Backend:
                  f"target_initrd_sha256={proof['target_initrd_sha256']}; "
                  f"initrd_replaced={proof['initrd_replaced']}; checksum_repaired={proof['checksum_repaired']}")
             try:
-                if len(target_bytes) != UPDATER_SIZE:
-                    raise ValueError(f"nflasha1 size mismatch: expected={UPDATER_SIZE} actual={len(target_bytes)}")
-                inspect_sd_environment(target_bytes, STOCK_PROFILE, **self._stock_model_options(task))
+                if len(target_bytes) != updater_size:
+                    raise ValueError(f"nflasha1 size mismatch: expected={updater_size} actual={len(target_bytes)}")
+                inspect_updater(target_bytes, STOCK_PROFILE, **self._stock_model_options(task))
             except Exception as exc:
                 return _result(job_dir, "NO_WRITE",
                                f"Reconstructed updater failed stock profile verification: {exc}",
@@ -1027,14 +1377,17 @@ class Backend:
         profile = "captured-live-settings"
         validate_settings(settings_bytes, settings_bytes, expected_sha=tx.digest(settings_path),
                           expected_versions=None, allow_pending_update=True)
-        tx.prepare(stage, kind="updater_restore",
+        manifest = tx.prepare(stage, kind="updater_restore",
                    regions=[{"name": "nflasha1", "original": updater, "target": target}],
                    identity=[{"region": "nflasha", "bytes": 512,
                               "sha256": tx.digest(sector0)}],
                    input_files=[baseline] + ([_path(task["inputs"]["dat"])] if task["inputs"].get("dat") else []),
-                   metadata={"parent": str(job_dir), "stage": "sd-initrd-repair",
+                   metadata={"parent": str(job_dir), "stage": "usb-updater-repair" if _m3_usb(task) else "sd-initrd-repair",
+                             "recovery_transport": task.get("inputs", {}).get("recovery_transport", "sd"),
+                             "camera_model": task["inputs"].get("camera_model", "ILCE-7M4"),
                              "settings_profile": profile,
                              "settings_baseline": str(baseline), "source_proof": proof})
+        _check_stock_manifest(task, manifest, updater=True)
         plan = tx.reconcile(stage, transport=transport,
                             validator=self._stock_updater_validator(task, stage),
                             progress=progress)
@@ -1054,10 +1407,23 @@ class Backend:
         if not pin.exists():
             raise ValueError("complete stock plan has not been prepared")
         if tx.digest(pin) != task.get("composite_plan_digest"):
+            if not task.get("composite_plan_digest") and not (job_dir / "stock-authorization.json").exists():
+                evidence = _stock_failure_evidence(job_dir)
+                if (evidence["journal_valid"] and not evidence["write_may_have_occurred"] and
+                        not evidence["reboot_may_have_occurred"] and evidence["inflight"] is None):
+                    raise ValueError("Stock plan index incomplete before authorization. "
+                                     "No write recorded. Preserve this folder and create a new stock task.")
             raise ValueError("stock composite plan digest changed")
         plan = json.loads(pin.read_text())
         if plan.get("schema") != "stock-composite-plan-v1":
             raise ValueError("unsupported stock composite plan")
+        selected_model = task["inputs"].get("camera_model", "ILCE-7M4")
+        if plan.get("updater_environment", {}).get("camera_model", "ILCE-7M4") != selected_model:
+            raise ValueError("selected camera model differs from the pinned stock plan")
+        if _m3_usb(task) and (plan.get("recovery_transport") != "usb" or
+                              plan.get("host_dat_sha256") != _prepared_stock_dat(task) or
+                              plan.get("target_package_version") != task["target_package"]["version"]):
+            raise ValueError("Confirmed M3 USB package differs from the selected firmware")
         for name, field in (("manifest.json", "settings_manifest_sha256"),
                             ("updater-stage/manifest.json", "updater_manifest_sha256")):
             path = job_dir / name
@@ -1074,7 +1440,8 @@ class Backend:
         task = _task(job_dir)
         if task["kind"] != "stock_sd_recovery":
             raise ValueError("stock_plan requires stock SD task")
-        emit(progress, "stock_model", f"SD guided recovery selected model={task.get('inputs', {}).get('camera_model', 'ILCE-7M4')}; checking updater and settings")
+        _check_manifest_pin(job_dir, task)
+        emit(progress, "stock_model", f"Guided recovery selected model={task.get('inputs', {}).get('camera_model', 'ILCE-7M4')}; checking updater and settings")
         pin = job_dir / "stock-composite-plan.json"
         if pin.exists():
             plan = self._composite_stock_plan(job_dir, task)
@@ -1107,6 +1474,7 @@ class Backend:
                     not stock["reboot"]):
                 raise ValueError("stock settings scope or reboot differs from reviewed plan")
             plan = {"schema": "stock-composite-plan-v1",
+                    "recovery_transport": task.get("inputs", {}).get("recovery_transport", "sd"),
                     "updater_manifest_sha256": tx.digest(stage_manifest) if stage else None,
                     "settings_manifest_sha256": tx.digest(settings_manifest),
                     "updater_target_sha256": (stage["regions"][0]["target_sha256"] if stage
@@ -1128,11 +1496,22 @@ class Backend:
                    f"({plan['updater_changed_sectors']} sectors); settings target "
                    f"{plan['settings_target_sha256']} "
                    f"(sectors {', '.join(map(str, plan['settings_sectors']))}); one reboot")
+        if _m3_usb(task):
+            summary += f"; Sony USB installation {plan['target_package_version']}"
         auth = job_dir / "stock-authorization.json"
         confirmed = auth.exists() and json.loads(auth.read_text()).get("plan_digest") == task["composite_plan_digest"]
         stock_journal = job_dir / "journal.json"
         if stock_journal.exists() and json.loads(stock_journal.read_text()).get("reboot_may_have_occurred"):
             stock_state = json.loads(stock_journal.read_text())
+            if _m3_usb(task):
+                result = self._native_usb_result(job_dir, task, stock_state, progress)
+                if result["status"] == "NEEDS_USER_ACTION" and confirmed:
+                    # The first authorization covered the reboot. A fresh review
+                    # is required before retrying pre-transfer USB admission.
+                    result.update(status="READY", confirmation_recorded=False,
+                                  summary=f"Resume Sony USB updater for {plan['target_package_version']}. "
+                                          "Firmware transfer has not started. No restart will be sent.")
+                return result
             result = _result(job_dir, "NEEDS_USER_ACTION", "Stock reboot may already have occurred",
                              "Observe camera update screen and version; do not resend reboot",
                              plan_digest=task["composite_plan_digest"], capability_verified=True)
@@ -1141,10 +1520,41 @@ class Backend:
             result.update(_stock_ack_time(stock_journal, stock_state))
             return result
         result = _result(job_dir, "READY", summary,
-                       "Confirm the complete updater and SD trigger plan once",
+                       ("Confirm the updater repair, USER mode and Sony USB installation"
+                        if _m3_usb(task) else "Confirm the complete updater and SD trigger plan once"),
                        confirmation=not confirmed, plan_digest=task["composite_plan_digest"],
                        capability_verified=True)
         result["confirmation_recorded"] = confirmed
+        return result
+
+    def _native_usb_result(self, job_dir, task, state, progress, *, start=False):
+        """No re-entry or replay after an uncertain USB transfer."""
+        claim = job_dir / "native-write-claim.json"
+        journal = job_dir / "native-status.json"
+        acknowledged = state["status"] == "REBOOT_ACKNOWLEDGED"
+        error = None
+        if acknowledged and start and not claim.exists() and not journal.exists():
+            try:
+                from .m3_native import transfer
+                transfer(job_dir, _path(task["inputs"]["dat"]), task["target_package"], progress)
+            except Exception as exc:
+                error = str(exc) or type(exc).__name__
+        if not acknowledged:
+            status, summary, action = ("REBOOT_UNCERTAIN", "Camera restart could not be confirmed",
+                                       "Check the camera. Do not resend the restart.")
+        elif m3_recovery.transfer_complete(job_dir):
+            status, summary, action = ("VERIFIED", "Sony updater accepted the complete firmware payload",
+                                       "Wait for the camera to restart, then check the version and menus.")
+        elif claim.exists() or journal.exists():
+            status, summary, action = ("UNKNOWN_AFTER_WRITE", error or "Firmware transfer outcome is uncertain",
+                                       "Keep power connected. Do not replay the transfer. Inspect the camera and receipts.")
+        else:
+            status, summary, action = ("NEEDS_USER_ACTION", error or "Sony USB updater is awaiting transfer",
+                                       "Check the USB connection and administrator access. Confirm again only while the updater is active.")
+        result = _result(job_dir, status, summary, action, confirmation=status == "NEEDS_USER_ACTION",
+                         plan_digest=task["composite_plan_digest"], capability_verified=True)
+        result.update(phase="native_update", stock_reboot_acknowledged=acknowledged,
+                      native_write_may_have_occurred=claim.exists(), **_stock_ack_time(job_dir / "journal.json", state))
         return result
 
     def stock_run(self, job_dir: Path, progress: Progress | None = None,
@@ -1155,7 +1565,7 @@ class Backend:
         if task["kind"] != "stock_sd_recovery":
             raise ValueError("stock_run requires stock SD task")
         phase = "plan"
-        emit(progress, "stock_model", f"SD guided recovery selected model={task.get('inputs', {}).get('camera_model', 'ILCE-7M4')}; applying updater and settings stages")
+        emit(progress, "stock_model", f"Guided recovery selected model={task.get('inputs', {}).get('camera_model', 'ILCE-7M4')}; applying updater and settings stages")
         try:
             plan = self._composite_stock_plan(job_dir, task)
             _check_manifest_pin(job_dir, task)
@@ -1173,12 +1583,19 @@ class Backend:
                                confirmation=True, plan_digest=task["composite_plan_digest"])
             stock_state = json.loads((job_dir / "journal.json").read_text())
             if stock_state["reboot_may_have_occurred"]:
+                if _m3_usb(task):
+                    return self._native_usb_result(job_dir, task, stock_state, progress,
+                                                   start=confirmed_plan_digest == task["composite_plan_digest"])
                 result = _result(job_dir, "NEEDS_USER_ACTION", "Reboot may already have occurred",
                                  "Observe camera update screen; do not resend reboot",
                                  plan_digest=task["composite_plan_digest"], capability_verified=True)
                 result["stock_reboot_acknowledged"] = stock_state.get("status") == "REBOOT_ACKNOWLEDGED"
                 result.update(_stock_ack_time(job_dir / "journal.json", stock_state))
                 return result
+            if _m3_usb(task):
+                with _path(task["inputs"]["dat"]).open("rb") as stream:
+                    if m3_package.inspect_stream(stream) != task["target_package"]:
+                        raise ValueError("M3 firmware differs from the signed package in the approved plan")
             if plan["updater_manifest_sha256"]:
                 stage = job_dir / "updater-stage"
                 stage_state = json.loads((stage / "journal.json").read_text())
@@ -1188,10 +1605,13 @@ class Backend:
                     tx.apply(stage, transport_factory=self._stock_factory(job_dir, task, progress),
                              validator=self._stock_updater_validator(task, stage), progress=progress)
             phase = "settings"
-            emit(progress, "settings", "Reconciling and applying pinned SD settings trigger")
+            emit(progress, "settings", "Preparing Sony USB USER mode" if _m3_usb(task) else
+                 "Reconciling and applying pinned SD settings trigger")
             state = tx.apply(job_dir, transport_factory=self._stock_factory(job_dir, task, progress),
                              progress=progress)
             if state["status"] == "REBOOT_ACKNOWLEDGED":
+                if _m3_usb(task):
+                    return self._native_usb_result(job_dir, task, state, progress, start=True)
                 result = _result(job_dir, "NEEDS_USER_ACTION", "Stock reboot acknowledged once",
                                  "Observe camera update screen and version",
                                  plan_digest=task["composite_plan_digest"], capability_verified=True)
@@ -1451,6 +1871,8 @@ class Backend:
         """Start or resume one-target restore with a private fresh preimage."""
         job_dir = _path(job_dir)
         task = _task(job_dir)
+        if self._m3_storage_task(task):
+            return self._m3_restore_storage(job_dir, task, progress)
         if task["kind"] != "scoped_restore" or task["inputs"].get("current_snapshot"):
             raise ValueError("restore_run requires a single target snapshot task")
         if task.get("validation_mode") != scoped_restore_plan.FRAGMENT_VALIDATION_MODE:
@@ -1776,6 +2198,23 @@ class Backend:
     def reconcile(self, job_dir: Path, progress: Progress | None = None) -> dict:
         job_dir = _path(job_dir)
         task = _task(job_dir)
+        if _m3_usb(task):
+            journal = job_dir / "journal.json"
+            if journal.is_file():
+                state = json.loads(journal.read_text())
+                if state.get("reboot_may_have_occurred"):
+                    return self._native_usb_result(job_dir, task, state, progress)
+            return _result(job_dir, "NEEDS_USER_ACTION", "Sony USB update has not started",
+                           "Review the saved recovery plan before continuing")
+        if self._m3_storage_task(task):
+            if task["kind"] == "scoped_restore":
+                from . import m3_storage
+                m3_storage.validate_snapshot(task["inputs"]["target_snapshot"], self._m3_progress(progress))
+            with self._transport(task, progress) as transport:
+                sizes = {name: transport.region_size(name) for name in ("nflasha", "nflashaB0", "nflashaB1")}
+            tx.durable_json(job_dir / "region-sizes.json", sizes)
+            return _m3_result(job_dir, "READY", "M3 full eMMC extents checked", "Start raw storage task",
+                           camera_model="ILCE-7M3", plan_digest=task["plan_digest"], capability_verified=True)
         kind = task["kind"]
         if kind == "scoped_restore" and task.get("validation_mode") != scoped_restore_plan.FRAGMENT_VALIDATION_MODE:
             return _result(job_dir, "NEEDS_USER_ACTION", "Old restore tasks are not continued",
@@ -1799,7 +2238,8 @@ class Backend:
                                    "Check camera screen and version; do not reenter RAM or resend reboot",
                                    plan_digest=task["plan_digest"], capability_verified=True)
             if kind == "board_install":
-                info = board_install.inspect(volume=_path(task["inputs"]["bootsel_volume"])
+                board_model = task["inputs"].get("camera_model", "ILCE-7M4")
+                info = board_install.inspect(camera_model=board_model, volume=_path(task["inputs"]["bootsel_volume"])
                                              if task["inputs"].get("bootsel_volume") else None,
                                              port=task["inputs"].get("port"))
                 ports = info.get("ports", [])
@@ -1811,10 +2251,10 @@ class Backend:
                 if len(ports) == 1:
                     try:
                         with Bridge(ports[0]) as bridge:
-                            version = bridge.ping()
+                            version = bridge.ping(arm32=True) if board_model == m3_package.MODEL else bridge.ping()
                     except Exception:
                         version = None
-                    if version in board_install.KNOWN_PINGS:
+                    if version in board_install.expected_pings(board_model):
                         return _result(job_dir, "ALREADY_INSTALLED",
                                        "RP2040 bridge PING verified",
                                        "Board ready; no UF2 write needed",
@@ -1877,9 +2317,12 @@ class Backend:
             if kind == "stock_sd_recovery" and status == "READY":
                 manifest = json.loads((job_dir / "manifest.json").read_text())
                 candidate = manifest["regions"][0]["target_sha256"]
+                sectors = [sector for begin, end in manifest["regions"][0]["scope"]
+                           for sector in range(begin, end)]
+                sector_text = " and ".join(map(str, sectors)) if len(sectors) <= 2 else ", ".join(map(str, sectors))
                 return _result(job_dir, "READY",
                                f"Stock settings trigger: target SHA-256 {candidate}; "
-                               "sectors 133 and 197; one reboot after full readback",
+                               f"sectors {sector_text}; one reboot after full readback",
                                "Confirm settings trigger and one reboot",
                                confirmation=True, plan_digest=task["plan_digest"],
                                capability_verified=True)
@@ -1910,10 +2353,15 @@ class Backend:
     def apply(self, job_dir: Path, progress: Progress | None = None) -> dict:
         job_dir = _path(job_dir)
         task = _task(job_dir)
+        if self._m3_storage_task(task) and task["kind"] == "full_backup":
+            return self._m3_apply_backup(job_dir, task, progress)
         kind = task["kind"]
         if kind == "scoped_restore":
             return _result(job_dir, "NEEDS_USER_ACTION", "Restore starts from a backup snapshot",
                            "Select the verified snapshot and create a new restore task")
+        if _m3_usb(task):
+            return _result(job_dir, "NO_WRITE", "M3 USB requires the confirmed composite plan",
+                           "Use stock_plan and stock_run for this task")
         emit(progress, "apply", f"Applying {kind}")
         try:
             _check_manifest_pin(job_dir, task)
@@ -1929,8 +2377,11 @@ class Backend:
                                "Keep diagnostic plan for independent review",
                                plan_digest=task["plan_digest"])
             if kind == "board_install":
-                result = board_install.install(uf2=_path(task["inputs"].get("uf2") or
-                                                         board_install.default_uf2()),
+                board_model = task["inputs"].get("camera_model", "ILCE-7M4")
+                uf2 = _path(task["inputs"].get("uf2") or board_install.default_uf2(board_model))
+                if tx.digest(uf2) != task["plan_digest"]:
+                    raise ValueError("Selected board firmware differs from the confirmed plan")
+                result = board_install.install(uf2=uf2, camera_model=board_model,
                                                volume=_path(task["inputs"]["bootsel_volume"])
                                                if task["inputs"].get("bootsel_volume") else None,
                                                port=task["inputs"].get("port"),
@@ -2018,6 +2469,12 @@ class Backend:
                 journal = job_dir / "updater-stage/journal.json"
             if journal.exists():
                 status = json.loads(journal.read_text()).get("status", status)
+            if kind == "stock_sd_recovery" and status in {"READY", "VERIFIED"}:
+                evidence = _stock_failure_evidence(job_dir)
+                status = ("REBOOT_UNCERTAIN" if evidence["reboot_may_have_occurred"] else
+                          "UNKNOWN_AFTER_WRITE" if (not evidence["journal_valid"] or
+                                                    evidence["write_may_have_occurred"]) else
+                          "NO_WRITE")
             emit(progress, "apply", str(exc), status=status)
             result = _result(job_dir, status, str(exc),
                              "Reconcile actual sectors before any continuation",
@@ -2045,6 +2502,17 @@ class Backend:
     def backup_resume_status(self, job_dir: Path) -> dict:
         """Inspect the saved backup receipt before the UI starts a camera action."""
         job_dir = _path(job_dir)
+        task = _task(job_dir)
+        if task["kind"] != "full_backup":
+            raise ValueError("select an existing full backup task")
+        if self._m3_storage_task(task):
+            from . import m3_storage
+            folder = job_dir / "snapshot"
+            path = folder / "snapshot.json"
+            row = json.loads(path.read_text()) if path.exists() else {}
+            return _m3_result(job_dir, "VERIFIED" if row.get("complete") else "READY",
+                           "M3 backup checkpoint retained", "Continue the remaining double-read chunks",
+                           camera_model="ILCE-7M3", resumable=not row.get("complete", False), snapshot=str(folder))
         if _task(job_dir)["kind"] != "full_backup":
             raise ValueError("select an existing full backup task")
         mismatch = (snapshot.saved_emmc_drift(job_dir / "snapshot")
@@ -2121,6 +2589,25 @@ class Backend:
     def verify(self, job_dir: Path, progress: Progress | None = None) -> dict:
         job_dir = _path(job_dir)
         task = _task(job_dir)
+        if _m3_usb(task):
+            journal = job_dir / "journal.json"
+            if journal.is_file():
+                state = json.loads(journal.read_text())
+                if state.get("reboot_may_have_occurred"):
+                    return self._native_usb_result(job_dir, task, state, progress)
+            return _result(job_dir, "NEEDS_USER_ACTION", "Sony USB update has not started",
+                           "Review the saved recovery plan before continuing")
+        if self._m3_storage_task(task):
+            from . import m3_storage
+            if task["kind"] == "scoped_restore":
+                path = job_dir / "m3-restore.json"
+                saved = json.loads(path.read_text()) if path.exists() else {"status": "INCOMPLETE"}
+                return _m3_result(job_dir, saved["status"], "M3 restore receipt", "Check camera functions",
+                               camera_model="ILCE-7M3", normal_return_handled=True, nor_status="NOT_REQUIRED")
+            folder, row = m3_storage.validate_snapshot(job_dir / "snapshot", self._m3_progress(progress))
+            result = _m3_result(job_dir, "VERIFIED", "M3 full raw backup verified", "Keep the entire snapshot folder",
+                             snapshot=str(folder), camera_model="ILCE-7M3", normal_return_handled=True)
+            return self._m3_finish_storage(job_dir, task, result, progress)
         kind = task["kind"]
         _check_manifest_pin(job_dir, task)
         emit(progress, "verify", "Reading saved evidence")

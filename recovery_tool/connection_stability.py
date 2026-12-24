@@ -8,6 +8,7 @@ import traceback
 
 from .write_transaction import durable_json
 from .task_backend import CONNECTION_PAYLOAD_SHA256
+from . import ram_payloads as ram
 
 DURATION_SECONDS = 300
 INTERVAL_SECONDS = 5
@@ -32,6 +33,7 @@ def run(backend, receipt_path: Path, *, stop_requested=lambda: False, progress=N
     """
     if duration_seconds <= 0 or interval_seconds <= 0:
         raise ValueError('Positive stability duration and sample interval required')
+    paired = ram.uses_pair(camera_model)
     start = monotonic()
     receipt_path = Path(receipt_path)
     report = {'schema': 'connection-stability-v1', 'kind': 'connection_stability',
@@ -100,8 +102,8 @@ def run(backend, receipt_path: Path, *, stop_requested=lambda: False, progress=N
         entry_started = monotonic()  # Age measured from start of the reset/upload.
         publish(phase, 'Entering a fresh guarded RAM Fastboot session')
         report['current_mode'] = 'UNKNOWN'
-        task = {'inputs': {'camera_model': camera_model},
-                'payload_sha256': CONNECTION_PAYLOAD_SHA256}
+        pins = ram.pair_metadata(camera_model) if paired else {'payload_sha256': CONNECTION_PAYLOAD_SHA256}
+        task = {'inputs': {'camera_model': camera_model}, **pins}
         port = (report['last_control'] or {}).get('port')
         if port:
             task['inputs']['port'] = port
@@ -174,7 +176,9 @@ def run(backend, receipt_path: Path, *, stop_requested=lambda: False, progress=N
             return finish()
         if data.get('status') != 'READY':
             age = monotonic() - session_started
-            expected_candidate = (control.get('status') == 'READY' and
+            # Paired stage2 runs its own keepalive at entry. Do not classify a
+            # loss as the historical ARM64 watchdog expiry on that route.
+            expected_candidate = (not paired and control.get('status') == 'READY' and
                                   EXPECTED_EXPIRY_WINDOW[0] <= age <= EXPECTED_EXPIRY_WINDOW[1] and
                                   last_expected_attempt_session != session_started and
                                   not session_had_unexpected_data_failure)

@@ -199,6 +199,11 @@ def _check_squashfs(tool: Path) -> None:
 
 
 def main() -> None:
+    if sys.argv[1:2] == ["--m3-signed-usb-update"]:
+        # ShellExecute(runAs) does not inherit Electron's JSONL pipes.
+        # The elevated helper receives no general worker or filesystem tasks.
+        from recovery_tool.m3_elevation import helper
+        raise SystemExit(helper(sys.argv[2:]))
     configure_worker_stdio()
     install()
     if sys.argv[1:] == ["--check-runtime"]:

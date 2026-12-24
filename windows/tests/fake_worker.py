@@ -11,7 +11,11 @@ prior = request.get("prior_snapshot", "")
 print(json.dumps({"type": "progress", "event": {"stage": action, "message": "fake worker"}}), flush=True)
 mismatch = {"status": "INCOMPLETE", "summary": "Saved eMMC content changed",
             "backup_anchor_mismatch": {"region": "nflasha"}}
-if action == "connection_stability":
+if action == "sd_models":
+    sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
+    from recovery_tool.sd_models import guided_models
+    result = {"models": guided_models()}
+elif action == "connection_stability":
     cancelled = False
     for sample in range(1, 9):
         time.sleep(0.1)
@@ -28,11 +32,34 @@ if action == "connection_stability":
               "next_action": "RAM mode was left active; choose a camera operation."}
 elif action == "prepare":
     if request.get("kind") == "stock_sd_recovery":
-        if request.get("inputs", {}).get("camera_model") != "ILCE-7RM5":
-            raise ValueError("R5 smoke requires the selected R5 model in stock task inputs")
-        result = {"status": "READY", "summary": "Fake R5 stock task prepared"}
+        sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
+        from recovery_tool.sd_models import SUPPORTED_GUIDED_MODELS
+        model = request.get("inputs", {}).get("camera_model")
+        if model not in SUPPORTED_GUIDED_MODELS and model != "ILCE-7M3":
+            raise ValueError("Guided stock preparation requires a registered model")
+        if model == "ILCE-7M3":
+            assert request["inputs"].get("recovery_transport") == "usb" and request["inputs"].get("dat")
+            assert "sd_ready" not in request["inputs"]
+        result = {"status": "READY", "summary": "Fake M3 USB task prepared" if model == "ILCE-7M3" else "Fake R5 stock task prepared" if model == "ILCE-7RM5" else "Fake guided stock task prepared", "camera_model": model}
     else:
         result = {"status": "READY", "summary": "Fake task prepared"}
+elif action in {"connection_probe", "connection_enter_ram", "prepare_card_connection", "stock_plan", "stock_run"}:
+    sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
+    from recovery_tool.sd_models import SUPPORTED_GUIDED_MODELS
+    model = request.get("camera_model")
+    if model not in SUPPORTED_GUIDED_MODELS and model != "ILCE-7M3":
+        raise ValueError("Selected guided model was not propagated: " + str(request))
+    if action == "stock_plan":
+        result = {"status": "READY", "summary": "Fake guided stock plan", "plan_digest": "fake-guided-plan"}
+    elif action == "stock_run":
+        if request.get("confirmed_plan_digest") != "fake-guided-plan":
+            raise ValueError("Missing reviewed stock plan")
+        result = {"status": "NO_WRITE", "summary": "Fake guided stock run " + model}
+    elif action == "prepare_card_connection":
+        result = {"status": "READY", "summary": "Fake camera card route " + model, "volumes": []}
+    else:
+        result = {"status": "READY", "summary": "Fake guided connection " + model,
+                  "control": {"status": "READY"}, "data": {"status": "READY"}, "current_mode": "MSC"}
 elif action == "reconcile" and "fixture-board-needs-boot" in job:
     result = {"status": "NEEDS_USER_ACTION", "summary": "No verified RP2040 runtime or BOOTSEL",
               "next_action": "Connect the RP2040 in BOOTSEL mode"}

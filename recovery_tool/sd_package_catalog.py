@@ -1,8 +1,8 @@
-"""Official DAT identity only; this catalog grants no camera hardware write support.
+"""Verified upstream DAT identity; does not grant camera hardware write support.
 
-Snapshot of 62 actual DAT files in Sony_Firmware, 2026-11-18. SHA-256,
-embedded versions and sizes come from the archive's verified manifests;
-on-disk byte counts were checked when generating this file. Firmware is not bundled.
+Base archive catalog plus guided updater research inputs, 2026-12-04.
+Hashes, embedded model/version and source bytes were checked offline.
+Firmware resources remain local and are not contained in this module.
 """
 
 SD_PACKAGES = {'0123b37ab01c499c054891415a99aaaa616c45d52a29c9dbf4a820e539d06435': {'bytes': 738411928,
@@ -14,6 +14,9 @@ SD_PACKAGES = {'0123b37ab01c499c054891415a99aaaa616c45d52a29c9dbf4a820e539d06435
  '05db00295c13f597ba5bdc7cf1888801b25f4308609393462a1cba8ce4edee60': {'bytes': 742780296,
                                                                       'model': 'ILCE-7SM3',
                                                                       'version': '4.00'},
+ '0dcbc601d73b319cd03283363c156fec1efebf61a8e2855be11453603dc08d73': {'bytes': 739118472,
+                                                                      'model': 'ILCE-7SM3',
+                                                                      'version': '3.01'},
  '10b4105e875f8df6d864ec211f13101dafe45e7ff720934531760162b8acf5d2': {'bytes': 814525832,
                                                                       'model': 'ILCE-1',
                                                                       'version': '3.01'},
@@ -23,6 +26,9 @@ SD_PACKAGES = {'0123b37ab01c499c054891415a99aaaa616c45d52a29c9dbf4a820e539d06435
  '1ddca80f9ff65108a1d27e8cc6ea937ec693165aec12e9378ebffc14ec3f9110': {'bytes': 908093864,
                                                                       'model': 'ILME-FX30',
                                                                       'version': '6.00'},
+ '21d05a6f9230ae34e67c1e13a10fff506060d6de0b1dcff37fd33da47550bdf1': {'bytes': 813461896,
+                                                                      'model': 'ILCE-1',
+                                                                      'version': '2.01'},
  '21faf91a0be8391648973f706c4b46d1956c599b6685e05e1a7a5353f559cb2b': {'bytes': 739649928,
                                                                       'model': 'ILCE-7SM3',
                                                                       'version': '5.00'},
@@ -110,6 +116,9 @@ SD_PACKAGES = {'0123b37ab01c499c054891415a99aaaa616c45d52a29c9dbf4a820e539d06435
  '734b5dd21896c18f03af31ca433efe1f2061fcbad0b822a2ddf35f5e3d7bfb6a': {'bytes': 905658776,
                                                                       'model': 'ILCE-7M4',
                                                                       'version': '2.01'},
+ '774982ecfbeae1cd9d822a2da6599cc390438ae4012b3f9ba8c43e75ec4e9068': {'bytes': 779108760,
+                                                                      'model': 'ILME-FX3',
+                                                                      'version': '2.04'},
  '788967a0711bd9a81bcee9c76b4e9bef1276d99e5424dfa010eee1e0be955a8a': {'bytes': 1203019240,
                                                                       'model': 'ILCE-1M2',
                                                                       'version': '2.01'},
@@ -125,6 +134,9 @@ SD_PACKAGES = {'0123b37ab01c499c054891415a99aaaa616c45d52a29c9dbf4a820e539d06435
  '8f9393da7892a1edbfc9b1167fe8cc0945b6ae3ed164997ca5f9b4394f1fe9fc': {'bytes': 739253656,
                                                                       'model': 'ILCE-7M4',
                                                                       'version': '6.01'},
+ '90eb7abb22c4a83b267a5edb101800ff2d2166f69cd4660d19d58772a7bc72c7': {'bytes': 723631496,
+                                                                      'model': 'ILCE-1',
+                                                                      'version': '1.35'},
  '99c2e7d7075438c898a03c4c835c4485c505651742ec4b55470119ce3c9ae117': {'bytes': 790895000,
                                                                       'model': 'ILME-FX3',
                                                                       'version': '5.00'},
@@ -167,9 +179,18 @@ SD_PACKAGES = {'0123b37ab01c499c054891415a99aaaa616c45d52a29c9dbf4a820e539d06435
  'dbdd8b02ed81d6f0e0a0d36b55f5d12fa1bcf8682fbad1393996f10d1494c9eb': {'bytes': 743818632,
                                                                       'model': 'ILCE-7SM3',
                                                                       'version': '5.01'},
+ 'dbe3758454c20aa1f233325138aae2aa65c7e1fd57040e2f5486b3b62447c252': {'bytes': 783126936,
+                                                                      'model': 'ILME-FX3',
+                                                                      'version': '3.00'},
+ 'dc411c1e1ea77e1c8614d6045a345d85553e46f60ec9105e6236299a3620740a': {'bytes': 756424088,
+                                                                      'model': 'ILME-FX3',
+                                                                      'version': '2.05'},
  'e2e5aedc571dd86555c1aaa2690baaf0db55e6bcdbdfd7aa3e20dcd106cac38e': {'bytes': 584331632,
                                                                       'model': 'ILME-FX6',
                                                                       'version': '4.00'},
+ 'e3e11308c4b0dd661c2c2231bd5a4ccdbd5320976694bd2ed8b19d3e89617c01': {'bytes': 645741960,
+                                                                      'model': 'ILCE-7SM3',
+                                                                      'version': '2.15'},
  'e53d72566ebd4d3c213585768a3866501cb98b89e3250e076e21822b08e2d8aa': {'bytes': 798702984,
                                                                       'model': 'ILCE-1',
                                                                       'version': '4.00'},

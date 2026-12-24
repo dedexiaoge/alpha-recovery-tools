@@ -429,7 +429,7 @@ class BackendContract(unittest.TestCase):
 
         with patch("recovery_tool.task_backend.verify_stock_sdm2"), \
              patch("recovery_tool.task_backend.build_stock_trigger", side_effect=candidate), \
-             patch("recovery_tool.task_backend.UPDATER_SIZE", 512), \
+             patch.object(Backend, "_stock_updater_size", return_value=512), \
              patch("recovery_tool.task_backend.OEM_SHA256", hashlib.sha256(b"U" * 512).hexdigest()):
             backend._stock_transaction(job, json.loads((job / "task.json").read_text()), FakeTransport())
         manifest = json.loads((job / "manifest.json").read_text())
@@ -462,7 +462,7 @@ class BackendContract(unittest.TestCase):
         source_module.reconstruct = reconstruct
         with patch.dict(sys.modules, {source_module.__name__: source_module}), \
              patch("recovery_tool.task_backend.verify_stock_sdm2"), \
-             patch("recovery_tool.task_backend.UPDATER_SIZE", 512), \
+             patch.object(Backend, "_stock_updater_size", return_value=512), \
              patch("recovery_tool.task_backend.OEM_SHA256", "different-oem"), \
              patch("recovery_tool.task_backend.inspect_sd_environment", side_effect=[StockRecoveryError("UPDATER_PROFILE", "custom fixture"), {"stock": True, "camera_model": "ILCE-7M4", "initrd_sha256": "fixture-stock-initrd"}]), \
              patch("recovery_tool.task_backend.validate_settings", return_value={}), \
@@ -905,7 +905,7 @@ class BackendContract(unittest.TestCase):
         with patch("recovery_tool.task_backend.verify_stock_sdm2"), \
              patch("recovery_tool.task_backend.build_stock_trigger", candidate), \
              patch("recovery_tool.task_backend.inspect_sd_environment", return_value={"stock": True, "camera_model": "ILCE-7M4", "initrd_sha256": "fixture-stock-initrd"}), \
-             patch("recovery_tool.task_backend.UPDATER_SIZE", 512), \
+             patch.object(Backend, "_stock_updater_size", return_value=512), \
              patch.object(Backend, "_stock_updater_stage", updater_stage), \
              patch.object(Backend, "_transport", return_value=FakeTransport()):
             backend = Backend(transport_factory=lambda: self.fail("no device writes"))
@@ -1096,7 +1096,7 @@ class BackendContract(unittest.TestCase):
              patch("recovery_tool.task_backend.verify_stock_sdm2"), \
              patch("recovery_tool.task_backend.build_stock_trigger", candidate), \
              patch("recovery_tool.task_backend.inspect_sd_environment", return_value={"stock": True, "camera_model": "ILCE-7M4", "initrd_sha256": "fixture-stock-initrd"}), \
-             patch("recovery_tool.task_backend.UPDATER_SIZE", 512), \
+             patch.object(Backend, "_stock_updater_size", return_value=512), \
              patch("recovery_tool.task_backend.OEM_SHA256", hashlib.sha256(b"U" * 512).hexdigest()), \
              patch("recovery_tool.task_backend.tx.reconcile", return_value={"status": "READY"}), \
              patch.object(Backend, "_transport", return_value=FakeTransport()):
@@ -1170,6 +1170,7 @@ class BackendContract(unittest.TestCase):
                                            "sparse_sectors": [1]}
 
         with patch.dict("recovery_tool.task_backend.STOCK_CATALOG", {"packages": {tx.digest(dat): {"version": "6.02", "bytes": len(dat.read_bytes())}}}), \
+             patch.object(Backend, "_stock_updater_size", return_value=512), \
              patch("recovery_tool.task_backend.UPDATER_SIZE", 512), \
              patch("recovery_tool.task_backend.BASELINE_SETTINGS_SIZE", 1024), \
              patch("recovery_tool.task_backend.OEM_SHA256", tx.digest(oem)), \
@@ -1195,7 +1196,7 @@ class BackendContract(unittest.TestCase):
         self.assertEqual(unknown["status"], "UNKNOWN_AFTER_WRITE")
         self.assertEqual(resumed["status"], "READY")
         self.assertEqual(stock_ready["status"], "READY")
-        self.assertIn("sectors 133 and 197", stock_ready["summary"])
+        self.assertIn("sectors 1;", stock_ready["summary"])
         self.assertEqual(checked_again["status"], "READY")
         self.assertEqual(calls, ["updater-stage", "updater-stage", "composite-stock"])
         self.assertEqual(result["status"], "NEEDS_USER_ACTION")
@@ -1225,7 +1226,7 @@ class BackendContract(unittest.TestCase):
                           "initrd_replaced": True, "checksum_repaired": True})
         with patch.dict(sys.modules, {source_module.__name__: source_module}), \
              patch.dict("recovery_tool.task_backend.STOCK_CATALOG", {"packages": {tx.digest(dat): {"version": "6.02", "bytes": len(dat.read_bytes())}}}), \
-             patch("recovery_tool.task_backend.UPDATER_SIZE", 512), \
+             patch.object(Backend, "_stock_updater_size", return_value=512), \
              patch("recovery_tool.task_backend.OEM_SHA256", "different-reviewed-oem"), \
              patch("recovery_tool.task_backend.verify_stock_sdm2"), \
              patch("recovery_tool.task_backend.inspect_sd_environment", side_effect=[StockRecoveryError("UPDATER_PROFILE", "custom fixture"), {"stock": True, "camera_model": "ILCE-7M4", "initrd_sha256": "fixture-stock-initrd"}]), \

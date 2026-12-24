@@ -87,6 +87,7 @@ async function verifyBackupArchive() {
 }
 
 async function startBackup() {
+  if (!storageModelSupported()) return setText('backupResult', '此机型暂不支持全量备份或从备份恢复。');
   if (state.attachOnly && state.connection?.mode !== 'fastboot') return;
   if (!byId('backupPower').checked || !byId('backupSpace').checked)
     return setText('backupResult', '请确认供电和保存空间。');
@@ -99,7 +100,7 @@ async function startBackup() {
   }
   if (!state.backupJob) {
     const job = newJob('full_backup', state.backupParent);
-    const prepared = await run({ action: 'prepare', kind: 'full_backup', inputs: {}, output_dir: job }, 'backupResult');
+    const prepared = await run({ action: 'prepare', kind: 'full_backup', inputs: {camera_model: connectionCameraModel()}, output_dir: job }, 'backupResult');
     if (!prepared || prepared.status !== 'READY') return;
     state.backupJob = job;
     setText('recentBackup', '最近任务目录：' + job);

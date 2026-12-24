@@ -17,6 +17,7 @@ from .stock_common import require
 from .stock_fat import Fat
 from .stock_common import StockRecoveryError
 from .stock_profiles import inspect_environment, inspect_package, is_official_initrd, R5_STOCK_INITRD_SHA256
+from .sd_models import SUPPORTED_GUIDED_MODELS, get_sd_model
 
 
 DAT_SHA256 = "ad6df47a0a93a46336b9920a0d8891d0c766f8c96fa68ebda8685f6c21621188"
@@ -42,19 +43,22 @@ def _file_sha(path: Path) -> str:
     return digest.hexdigest()
 
 
-INITRD_ASSETS = {
-    "ILCE-7M4": STOCK_FILES["boot/initrd.img"],
-    "ILCE-7RM5": STOCK_FILES["r5/boot/initrd.img"],
-}
+INITRD_ASSETS = {model: get_sd_model(model).initrd_asset for model in SUPPORTED_GUIDED_MODELS}
 
 
 def reconstruct(live_updater: bytes, sony_dat: Path | None = None, *,
                 camera_model: str = "ILCE-7M4") -> tuple[bytes, dict]:
     """Repair only initrd/checksums in existing allocations, retaining the live kernel."""
-    require(len(live_updater) == 25_100_288, "UPDATER_PROFILE", "Unexpected live updater size")
+    model = get_sd_model(camera_model)
+    require(model.recovery_transport == "sd", "UPDATER_PROFILE", "This camera requires a USB updater")
+    require(len(live_updater) == model.updater_size, "UPDATER_PROFILE",
+            f"Unexpected live updater size for {camera_model}: "
+            f"expected={model.updater_size}, actual={len(live_updater)}")
     require(camera_model in INITRD_ASSETS, "UPDATER_PROFILE", "Unsupported SD recovery model")
     package = inspect_package(sony_dat, camera_model=camera_model) if sony_dat is not None else None
     live = Fat(live_updater)
+    kernel = live.read("boot/vmlinux.bin")
+    require(bool(kernel), "UPDATER_KERNEL", "Live updater kernel is empty")
     old_initrd = live.read("boot/initrd.img")
     old_hash = _sha(old_initrd)
     inspection_failure = None
@@ -73,7 +77,7 @@ def reconstruct(live_updater: bytes, sony_dat: Path | None = None, *,
         require(len(target_initrd) == size and _sha(target_initrd) == expected,
                 "STOCK_ASSET", f"Bundled stock initrd differs from reviewed extraction for {camera_model}")
     checksums = b"".join(hashlib.md5(content).hexdigest().encode() + b"  ./" + path.encode() + b"\n"
-                         for path, content in (("boot/vmlinux.bin", live.read("boot/vmlinux.bin")),
+                         for path, content in (("boot/vmlinux.bin", kernel),
                                                ("boot/initrd.img", target_initrd)))
     target_hash = _sha(target_initrd)
     initrd_changed = target_initrd != old_initrd
