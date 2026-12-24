@@ -1,124 +1,69 @@
-# A7R3 支持补丁（Camera Recovery）
+# A74 Recovery Tools
 
-把「Camera Recovery」（原 ILCE-7M4 专用恢复工具 0.1.59）改造成**同时支持 A7R3（ILCE-7RM3）**的备份与恢复补丁包。
+English | [简体中文](README_zh.md)
 
-- 基线软件：Camera Recovery 0.1.59（Electron 前端 + Python worker）
-- 目标机型：Sony A7R3 / ILCE-7RM3（CXD90045，带 Multi 口）
-- 参考项目：[Kevin2651486613/a7r3-toolkit](https://github.com/Kevin2651486613/a7r3-toolkit)
+Back up and recover an α7 IV (A7M4 / ILCE-7M4) and α7R III (A7R3 / ILCE-7RM3) with the Camera Recovery desktop app. The SD recovery workflow also supports α7R V (ILCE-7RM5). It works through the camera's Multi terminal with a Multi 15-pin flashing cable (Multi terminal service cable), such as the ready-made Multi 15-Pin Breakout Board.
 
----
+New to this? Read [Sony camera bricked? How recovery through the Multi terminal works](https://bluepotato.shop/recover-bricked-sony-camera/). This is a repair tool: it restores the camera's saved state or Sony's stock firmware, and does not install custom firmware.
 
-## 能力
+## Downloads
 
-| 能力 | 状态 |
-|---|---|
-| 备份（三区 + 16 明文分区） | ✅ 已验证 |
-| 解密（明文切分，无需 AES-XTS） | ✅ 已验证 |
-| 恢复写回（fragment 差分 + 读回验证） | ✅ 已验证（80/80 fragment） |
+[GitHub Releases](https://github.com/happyfrog2026/alpha-recovery-tools/releases) provides the Windows x64 installer and the macOS Apple silicon DMG.
 
-> A7R3 的 eMMC 分区是**明文**（magic `82461.00`，字节单位，分区类型 0/1/2），与 A7M4（magic `82462.00`，扇区单位，AES-XTS 加密，类型 4/5/6）完全不同，因此本补丁新增了 A7R3 分支，**不改动 A7M4 原有逻辑**。
+## What you need
 
----
+- A charged camera, an RP2040-based Multi adapter, and two data-capable USB cables.
+- **For technical DIY users** — a [DIY Multi service cable](https://github.com/DavidBuchanan314/ILCE-7M4-RE/blob/main/images/multi_breakout.jpg) suits users with soldering experience.
+- **For most users** — the ready-made **Multi 15-Pin Breakout Board (M15PB1)** from Blue Potato Engineering provides a stable connection. [Buy it at bluepotato.shop](https://bluepotato.shop/?src=github) (free shipping worldwide).
+- Enough free space for a complete backup. Guided SD recovery also uses an SD card and the matching official firmware package.
+- **For A7R III additionally**: RP2040 push-pull firmware (`zve10_pico_pp_reset.uf2`, from [a7r3-toolkit](https://github.com/Kevin2651486613/a7r3-toolkit), GPLv3) and a `boot0` backup of your own camera (`nflashaB0.read1.bin`) to derive the per-camera unlock value. No firmware or per-camera backups are distributed with this project.
 
-## 目录结构
+## Start here
 
-```
-A7R3-build/
-├── deploy-a7r3.ps1          # 管理员部署脚本（备份 + 覆盖 + 固件 + asar）
-├── app.asar                 # 重新打包的前端（含全局机型下拉）
-└── resources/
-    └── worker/
-        ├── ILCE-7RM3-RE/    # A7R3 固件三件套
-        │   ├── pico/zve10_pico_pp_reset.uf2   # RP2040 推挽固件
-        │   └── payloads/
-        │       ├── stage1/stage1.bin          # 一级载荷（6516 B）
-        │       └── stage2/stage2-flash.bin    # 二级载荷（7532 B）
-        └── recovery_tool/   # 改动的 Python 文件（11 个核心 + 依赖）
-```
+1. Open **Prepare Multi adapter** and connect **USB 1 (RP2040)** to the computer. If prompted, disconnect USB 1, hold the adapter's **BOOT** button, reconnect USB 1, release BOOT, and click **Check adapter**.
+2. With the camera off, connect the Multi plug and both USB cables. Turn the camera on and immediately click **Check connection**. Follow the Windows USB driver prompt when shown.
+3. Select the camera model in the header **Model** dropdown (A7 IV / A7R III / A7R V), then select an operation.
 
-改动的核心 worker 文件：
+| Operation | What to do |
+| --- | --- |
+| **Back up camera** | Choose a destination, wait for verification, and keep the whole backup folder. |
+| **Restore saved state** | Select the verified `snapshot` folder or its parent backup folder and start a fresh restore task. |
+| **Restore stock from SD card** | Select the camera model and follow the card preparation and recovery prompts. |
 
-| 文件 | 改动要点 |
-|---|---|
-| `bridge.py` | A7R3 注入协议（SET_UNLOCK/MEM_WRITE/SET_ENTRY）+ 逐机解锁值提取 |
-| `transport.py` | A7R3 product/serial、`fetch:` 命令、stage2 二级加载 |
-| `board_install.py` | A7R3 固件 SHA256 + ping 标识 + 机型分支 |
-| `task_backend.py` | A7R3 注入/捕获/写回全链路机型分支 |
-| `task_worker.py` | A7R3 跳过 return_normal（保持 Fastboot 会话）|
-| `snapshot.py` | A7R3 三区模型（无 cp-nor）|
-| `decrypt_snapshot.py` | SDM2 字节单位 + 明文切分（magic 自动识别）|
-| `snapshot_compare.py` | SDM2 字节/扇区单位自动识别 |
-| `scoped_restore_plan.py` | A7R3 分区类型白名单（0/1/2）|
-| `write_transaction.py` | A7R3 flash 只回 OKAY + product 校验 |
-| `updater_restore.py` | A7R3 flash 只回 OKAY |
+Keep power and connections stable until the app and camera finish. The SD page includes expandable tips for restoring modified firmware and links to additional downloads.
 
----
-
-## 部署
-
-### 前置条件
-
-1. 已安装 Camera Recovery 0.1.59（默认 `D:\Program Files\Camera Recovery\`）
-2. RP2040 Pico 已烧 A7R3 推挽固件（`zve10_pico_pp_reset.uf2`）
-3. 接线：GP28→Multi TX、GP27→Multi RST、GP29→Multi RX
-
-### 部署步骤
-
-用**管理员 PowerShell** 运行：
-
-```powershell
-powershell -ExecutionPolicy Bypass -File "D:\Users\yegdg\WorkBuddy\2026-12-23-19-14-16\A7R3-build\deploy-a7r3.ps1"
+```mermaid
+flowchart TD
+    A["Prepare Multi adapter"] --> B["Connect camera and check connection"]
+    B --> C["Back up camera"]
+    B --> D["Restore saved state"]
+    B --> E["Guided SD recovery"]
+    C --> F["Check the final result"]
+    D --> F
+    E --> F
 ```
 
-脚本自动完成：
-1. 备份原文件到 `.a7r3-backup-<时间戳>/`
-2. 覆盖 11 个 worker 文件
-3. 部署 A7R3 固件三件套到 `ILCE-7RM3-RE/`
-4. 覆盖 `app.asar`
+## A7R III (ILCE-7RM3) notes
 
-> 注意：脚本必须在管理员权限下运行，否则 Program Files 写入会被拒绝。
+- **Supported scope**: backup (3 raw regions + 16 plaintext partitions) and restore write-back (fragment diff + readback verification) are verified on hardware. A7R III eMMC partitions are plaintext (SDM2 magic `82461.00`, byte-unit offsets, partition types 0/1/2), unlike the AES-XTS encrypted A7 IV partitions, so no key derivation is needed.
+- **Unlock value**: unique per camera, derived by the tools from the 8-byte `(V, C)` pair at `boot0` offset `0x200` satisfying `crc32(V || C) == 0xFFFFFFFF`. It is never hardcoded or written to disk. Select your own `boot0` backup on the connection and backup pages.
+- **Injection timing**: Fastboot enumerates roughly 36 seconds after injection; please wait patiently. Do not leave the session idle after check connection — the A7R III power MCU keepalive window is about 4 minutes, after which the camera returns to normal mode.
+- **cp-nor**: the A7R III three-region model has no separate `cp-nor` region; skipping it during restore is expected.
+- **Firmware source**: the RP2040 push-pull firmware and stage1/stage2 payloads come from [Kevin2651486613/a7r3-toolkit](https://github.com/Kevin2651486613/a7r3-toolkit) (GPLv3) via submodule reference and are not distributed as binaries in this repository.
 
----
+## Source development
 
-## 使用
+This source baseline is **0.1.52**. The desktop frontends use a shared Python JSONL worker.
 
-### 一次性准备
+- `native/CameraRecoveryApp.swift` — macOS SwiftUI frontend.
+- `windows/app/` — Windows Electron frontend.
+- `windows/worker_entry.py` — Windows runtime integration and UTF-8 protocol setup.
+- `recovery_tool/` — backup, recovery, USB transport and durable task state.
+- `tests/` and `windows/tests/` — offline regression and interface checks.
+- `tools/` — preparation of local upstream runtime resources.
 
-1. Pico 进 BOOTSEL（按住 BOOT 键插 USB）→ 拖 `zve10_pico_pp_reset.uf2` 到 `RPI-RP2` 盘
-2. 准备 boot0 备份（`nflashaB0.read1.bin`，用于提取逐机解锁值 V）
+Initialize the pinned upstream dependency with `git submodule update --init --recursive`. See [development](docs/development.md), [resource preparation](docs/resources.md), and [upstream versions](UPSTREAMS.json).
 
-### 备份
+## License
 
-1. 重启软件，header 顶部选 **A7R III（ILCE-7RM3）**
-2. 连接页选 boot0 备份
-3. 点「检查连接」→ 注入 stage1 → stage2 → Fastboot 就绪（约 1 分钟）
-4. 备份页 → 选保存位置 → 开始备份（约 5 分钟）
-
-### 恢复
-
-1. 同上进入 Fastboot
-2. 恢复页选 target 快照（一份与当前状态不同的旧备份）
-3. 开始恢复 → 捕获当前 → 比较 → 生成 fragment → 写回 + 读回验证
-
----
-
-## 关键说明
-
-- **解锁值 V**：逐机唯一，来自 boot0 偏移 0x200 的 8 字节 `(V,C)`，满足 `crc32(V||C)==0xFFFFFFFF`，不硬编码。
-- **注入时序**：注入重放 6 秒，成功后约 36 秒才枚举 Fastboot，等待窗口 ≥60 秒。
-- **A7R3 电源 MCU 保活**：stage2 有约 4 分钟保活窗口，检查连接后放置过久会掉线回正常模式（硬件特性）。
-- **cp-nor 跳过**：A7R3 无独立 cp-nor 区域，恢复时跳过属预期行为。
-
----
-
-## 详细文档
-
-完整的技术细节、14 个 bug 修复清单、关键文件路径见：
-
-`A7R3恢复工具改造-完整存档.md`（同工作目录）
-
----
-
-## 免责声明
-
-仅在**你自己拥有或获机主授权维修的相机**上使用。本项目与 Sony 无隶属关系，不含任何 Sony 固件或逐机备份。恢复写回是有变砖风险的操作，请确保已有完整备份后再进行。
+The software is provided free of charge for noncommercial use under the [PolyForm Noncommercial License 1.0.0](LICENSE). Third-party components keep their original licenses and notices. See [third-party notices](THIRD_PARTY_NOTICES.md).
