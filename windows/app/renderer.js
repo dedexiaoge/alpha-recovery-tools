@@ -5,11 +5,12 @@ const state = {
   backupParent: null, backupJob: null, backupRecovery: null, restoreTarget: null, restoreJob: null,
   dat: null, card: null, cardConflict: null, official: false, sdStep: 'entry', fromHelper: false, cameraRoute: false, waitingStock: false, restoreFailure: false,
   backupStarted: null, backupFinished: null, backupVerified: false, restoreStarted: null,
-  restoreFinished: null, norStarted: null, norFinished: null, stockStarted: null
+  restoreFinished: null, norStarted: null, norFinished: null, stockStarted: null, boot0: null
 };
 
 function setText(id, text) {
   const element = byId(id);
+  if (id === 'restoreResult') element.classList.remove('nor-timeout-guidance');
   element.dataset.sourceText = text == null ? '' : String(text);
   element.textContent = window.localization.translate(element.dataset.sourceText);
 }
@@ -107,6 +108,7 @@ function showRestorePhase(phase, label = '') {
 }
 
 function handleProgress(event) {
+  if (event.stage === 'connection_stability') return;
   const stage = {
     control: '正在验证 USB 1', bridge: '正在进入临时恢复模式', data: '正在验证 USB 2',
     prepare: '正在准备任务', reconcile: '正在检查设备', capture: '正在备份',
@@ -123,7 +125,7 @@ function handleProgress(event) {
     restore_nor_reconnect: '启动数据阶段：正在重新连接相机…',
     restore_nor_prepare: '存储恢复已验证，正在准备重建启动数据…',
     restore_nor_install: '正在准备相机启动数据重建…',
-    restore_nor_wait: '正在重建并校验启动数据，请保持供电和连接…',
+    restore_nor_wait: '存储恢复已完成，正在等待启动数据重建返回；最多等待 5 分钟。',
     restore_nor_collect: '正在核对启动数据重建结果…',
     restore_nor_cleanup: '正在清理临时恢复入口…', restore_nor_normal: '正在返回正常模式',
     return_normal: '正在返回正常模式',
@@ -171,7 +173,8 @@ async function checkBoard() {
   if (state.boardReadyToInstall) { byId('installBoard').click(); return; }
   if (!state.boardJob) {
     const job = newJob('board_install');
-    const prepared = await run({ action: 'prepare', kind: 'board_install', inputs: {}, output_dir: job }, 'boardResult');
+    const prepared = await run({ action: 'prepare', kind: 'board_install',
+      inputs: { camera_model: connectionCameraModel() }, output_dir: job }, 'boardResult');
     if (!prepared || prepared.status !== 'READY') return;
     state.boardJob = job;
   }
@@ -300,7 +303,14 @@ async function stockOutcome(kind) {
     setText('stockTimer', ''); byId('stockChecks').hidden = false; byId('sdBack').hidden = false;
   }
 }
+function norWaitTimeoutText(result) {
+  if (result?.nor_wait_timeout !== true || result.emmc_status !== 'VERIFIED' ||
+      result.nor_status !== 'WAIT_TIMEOUT' || result.task_blocker_retired !== true) return null;
+  return '第一部分：存储恢复已完成并验证。\n启动数据重建（NOR）未在 5 分钟内返回确认，结果尚未确认。本次电脑端等待已结束，旧任务已解除阻塞。\n\n请开机检查相机功能和机身版本。如果功能恢复、机身版本正常，就表示恢复成功。\n\n如果功能或机身版本不正常，请按以下步骤重新开始：\n1. 将相机电源拨到 OFF。\n2. 断开相机的所有 USB 连接及其他外部供电，取出电池，等待 1 分钟。\n3. 装回电池，在关机状态下接好 Multi 插头、USB 1（RP2040）和 USB 2（DATA）。\n4. 将相机电源拨到 ON，立即点击“检查连接”。\n5. 进入“恢复已保存状态”，保留所选的同一份备份，点击“从所选备份重新开始”。\n\n备份和本次日志均已保留。\n新任务会重新比较当前内容，只处理仍与备份不同的部分。';
+}
+
 async function startRestore() {
+  byId('restoreResult').classList.remove('nor-timeout-guidance');
   if (!byId('restorePower').checked) return setText('restoreResult', '请确认稳定供电。');
   if (!state.controlVerified) return setText('restoreResult', '请先检查转接头。');
   if (!state.restoreTarget) return setText('restoreResult', '请选择已验证备份。');
@@ -312,8 +322,11 @@ async function startRestore() {
   setText('norTimer', '');
   showRestorePhase('stage', '正在准备恢复…');
   const job = newJob('scoped_restore', parentOf(state.restoreTarget));
+  const restoreInputs = { target_snapshot: state.restoreTarget, restore_profile: 'capability',
+                          camera_model: connectionCameraModel() };
+  if (connectionCameraModel() === 'ILCE-7RM3' && state.boot0) restoreInputs.boot0 = state.boot0;
   const prepared = await run({ action: 'prepare', kind: 'scoped_restore',
-    inputs: { target_snapshot: state.restoreTarget, restore_profile: 'capability' }, output_dir: job }, 'restoreResult');
+    inputs: restoreInputs, output_dir: job }, 'restoreResult');
   if (prepared?.status !== 'READY') {
     state.restoreFinished = Date.now();
     showRestorePhase(null);
@@ -332,7 +345,12 @@ async function startRestore() {
     state.planned = result.planned_fragments ?? state.planned;
     state.verified = result.verified_fragments ?? state.verified;
     state.failed = result.failed_fragments ?? state.failed;
-    if (result.restore_previous_pending) setText('restoreResult',
+    const timeoutText = norWaitTimeoutText(result);
+    if (timeoutText) {
+      setText('restoreResult', timeoutText);
+      byId('restoreResult').classList.add('nor-timeout-guidance');
+      status('存储恢复已完成；启动数据重建结果尚未确认。', 'warning');
+    } else if (result.restore_previous_pending) setText('restoreResult',
       '上次恢复的写入或重启结果尚未确认。请先确认相机已回到普通 USB 模式，再选同一份备份重新开始。');
     else if (result.emmc_status === 'VERIFIED' && result.nor_status === 'NOT_STARTED') {
       const reason = value(result, 'nor_skip_reason');
@@ -378,7 +396,9 @@ async function checkConnection(readOnly) {
     return;
   }
   const action = readOnly || before === 'present' ? 'connection_probe' : 'connection_enter_ram';
-  const result = await run({ action, confirmed: true, camera_model: connectionCameraModel() }, 'connectionResult');
+  const request = { action, confirmed: true, camera_model: connectionCameraModel() };
+  if (connectionCameraModel() === 'ILCE-7RM3' && state.boot0) request.boot0 = state.boot0;
+  const result = await run(request, 'connectionResult');
   state.controlVerified = result?.control?.status === 'READY';
   if (result) {
     const labels = { READY: '连接已验证', UNAVAILABLE: '尚未就绪', MISSING: '未识别到设备',
@@ -484,7 +504,7 @@ function updateTimers() {
   if (state.restoreStarted) setText('restoreTimer', `恢复已进行 ${elapsed(state.restoreStarted, state.restoreFinished || Date.now())}`);
   if (state.norStarted) {
     const estimate = state.norWriterStarted && !state.norFinished ?
-      '启动数据重建预计约 3 分钟；请保持供电和连接。\n' : '';
+      '存储恢复已完成，正在等待启动数据重建返回；最多等待 5 分钟。\n' : '';
     setText('norTimer', estimate + `启动数据阶段已进行 ${elapsed(state.norStarted, state.norFinished || Date.now())}`);
   }
   if (state.planned != null && state.restorePhase === 'write') {
@@ -496,8 +516,13 @@ function updateTimers() {
 }
 setInterval(updateTimers, 1000);
 bind('cameraReady', () => page('connection'));
-const sdModels = [['ILCE-7M4','A7 IV'],['ILCE-7RM5','A7R V'],['ILCE-7SM3','A7S III'],['ILCE-1','A1'],['ILCE-1M2','A1 II'],['ILCE-9M3','A9 III'],['ILME-FX2','FX2'],['ILME-FX3','FX3'],['ILME-FX3A','FX3A'],['ILME-FX6','FX6'],['ILME-FX30','FX30']];
+const sdModels = [['ILCE-7M4','A7 IV'],['ILCE-7RM5','A7R V'],['ILCE-7RM3','A7R III'],['ILCE-7SM3','A7S III'],['ILCE-1','A1'],['ILCE-1M2','A1 II'],['ILCE-9M3','A9 III'],['ILME-FX2','FX2'],['ILME-FX3','FX3'],['ILME-FX3A','FX3A'],['ILME-FX6','FX6'],['ILME-FX30','FX30']];
 for (const [id, name] of sdModels) byId('sdModel').add(new Option(`${name} (${id})`, id));
+// Global model selector drives board/connection/backup injection; SD card
+// recovery keeps its own sdModel selector on the stock page.
+const injectionModels = [['ILCE-7M4','A7 IV'],['ILCE-7RM5','A7R V'],['ILCE-7RM3','A7R III']];
+for (const [id, name] of injectionModels) byId('globalModel').add(new Option(`${name} (${id})`, id));
+byId('globalModel').value = 'ILCE-7M4';
 function officialInstructions() {
   setText('officialText', byId('sdModel').value === 'ILME-FX6' ?
     '请安全推出卡片。连接原装 AC 电源，将存有 BODYDATA.DAT 的 SDXC 或 CFexpress Type A 卡插入卡槽 B。打开 Maintenance（维护）→ Version（版本）→ Version Up（版本更新），核对版本后按屏幕提示执行。' :
@@ -527,16 +552,46 @@ function sdHelper(official) {
   officialInstructions(); setSDStep('source');
 }
 function connectionCameraModel() {
-  return byId('sdModel').value === 'ILCE-7RM5' ? 'ILCE-7RM5' : 'ILCE-7M4';
+  const model = byId('globalModel') ? byId('globalModel').value : 'ILCE-7M4';
+  if (model === 'ILCE-7RM5') return 'ILCE-7RM5';
+  if (model === 'ILCE-7RM3') return 'ILCE-7RM3';
+  return 'ILCE-7M4';
 }
+
+function chooseBoot0(destinationId) {
+  return async () => {
+    const selected = await window.camera.choose('boot0');
+    if (!selected) return;
+    state.boot0 = selected;
+    setText(destinationId, selected);
+    setText('boot0Path', selected);
+    setText('connectionBoot0Path', selected);
+  };
+}
+bind('chooseBoot0', chooseBoot0('boot0Path'));
+bind('chooseConnectionBoot0', chooseBoot0('connectionBoot0Path'));
+
+function refreshA7r3Boot0UI() {
+  const isA7r3 = connectionCameraModel() === 'ILCE-7RM3';
+  const connEl = byId('a7r3ConnectionBoot0');
+  if (connEl) connEl.hidden = !isA7r3;
+  const backupEl = byId('a7r3Boot0');
+  if (backupEl) backupEl.hidden = !isA7r3;
+}
+byId('sdModel').addEventListener('change', refreshA7r3Boot0UI);
+byId('globalModel').addEventListener('change', refreshA7r3Boot0UI);
+refreshA7r3Boot0UI();
 byId('sdModel').addEventListener('change', () => {
-  const r5 = byId('sdModel').value === 'ILCE-7RM5';
-  const supported = ['ILCE-7M4', 'ILCE-7RM5'].includes(byId('sdModel').value);
-  setText('adapterRecoveryTitle', r5 ? 'A7R V 引导恢复' : 'A7 IV 引导恢复');
+  const model = byId('sdModel').value;
+  const r5 = model === 'ILCE-7RM5';
+  const r3 = model === 'ILCE-7RM3';
+  const supported = ['ILCE-7M4', 'ILCE-7RM5', 'ILCE-7RM3'].includes(model);
+  setText('adapterRecoveryTitle', r5 ? 'A7R V 引导恢复' : (r3 ? 'A7R III 引导恢复' : 'A7 IV 引导恢复'));
   setText('adapterRecoveryDescription', r5 ?
     '无法进入菜单时，A7R V 可使用 Multi 转接头启动恢复。' :
-    '无法进入菜单时，A7 IV 可使用 Multi 转接头启动恢复。');
-  setText('stockModelLabel', r5 ? '我确认相机是 A7R V（ILCE-7RM5）' : '我确认相机是 A7M4（ILCE-7M4）');
+    (r3 ? '无法进入菜单时，A7R III 可使用 Multi 转接头启动恢复。' :
+    '无法进入菜单时，A7 IV 可使用 Multi 转接头启动恢复。'));
+  setText('stockModelLabel', r5 ? '我确认相机是 A7R V（ILCE-7RM5）' : (r3 ? '我确认相机是 A7R III（ILCE-7RM3）' : '我确认相机是 A7M4（ILCE-7M4）'));
   byId('stockModel').checked = false;
   byId('stockCard').checked = false;
   byId('adapterRecovery').hidden = !supported;

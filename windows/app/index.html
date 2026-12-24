@@ -9,7 +9,7 @@
 </head>
 <body>
   <div class="shell">
-    <header class="app-header"><strong>ILCE-7M4 恢复工具 <span id="appVersion"></span></strong><button id="languageButton">Language / 语言</button></header>
+    <header class="app-header"><strong>相机恢复工具 <span id="appVersion"></span></strong><label class="global-model">机型 <select id="globalModel"></select></label><button id="languageButton">Language / 语言</button></header>
       <nav aria-label="任务">
         <button class="nav active" data-page="board">准备 Multi 转接头</button>
         <button class="nav" data-page="prepareCamera">准备相机</button>
@@ -31,7 +31,20 @@
       <section class="page" id="connection">
         <div class="card"><h2>连接示意图</h2><img class="wiring" data-artwork="compact-full" src="artwork/compact-full.png" alt="Multi 接相机，USB 1 和 USB 2 接电脑"><p>先将 Multi 插头接相机、USB 1 和 USB 2 的 USB-C 插头接电脑；再打开相机，立即点击“检查连接”进入临时恢复模式并读取 USB 2。</p>
           <div class="actions"><button class="primary" id="checkConnection">检查连接</button><button id="probeControl" hidden>只检查转接头</button></div>
+          <div id="a7r3ConnectionBoot0" hidden><label>A7R III boot0 备份（nflashaB0.read1.bin）</label><div class="actions"><button id="chooseConnectionBoot0">选择 boot0 备份</button></div><p class="selection" id="connectionBoot0Path">尚未选择 boot0 备份。</p></div>
           <p class="result" id="connectionResult">尚未检查。</p>
+          <div class="stability-check">
+            <h3>连接稳定性测试</h3>
+            <p id="stabilityDescription">测试持续 5 分钟，每 5 秒检查 RP2040 和 DATA 连接。会进入临时 RAM 恢复模式，不执行备份或 eMMC／NOR 写入。</p>
+            <div class="actions"><button id="startStability">检查连接稳定性</button><button id="stopStability" hidden disabled>停止测试</button></div>
+            <div id="stabilityPanel" hidden>
+              <div class="restore-stage" role="status"><span id="stabilitySpinner" class="spinner" aria-hidden="true" hidden></span><span id="stabilityPhase"></span></div>
+              <p id="stabilityTimer" class="timer"></p>
+              <progress id="stabilityProgress" max="300" value="0" aria-labelledby="stabilityTimer"></progress>
+              <p id="stabilityCounts"></p><p id="stabilityLast"></p>
+            </div>
+            <p id="stabilityResult" class="result" aria-live="polite"></p>
+          </div>
           <div id="fastbootDriver" hidden>
             <p id="fastbootDriverStatus"></p>
             <p>在 Zadig 中打开 Device → Load Preset Device，载入 A7M4-Fastboot.cfg。确认设备为 18D1:4EE0、驱动为 WinUSB 后安装。</p>
@@ -84,6 +97,7 @@
         <div class="card"><h2>备份相机</h2><p>备份进度按本机实测时间估算，验证完成后显示 100%。</p><p>继续已有备份时，请选择原备份任务目录。</p>
           <div class="actions"><button id="chooseBackup">选择保存位置</button><button id="chooseBackupJob" hidden>选择已有备份任务</button></div><p id="recentBackup"></p><p class="selection" id="backupPath">尚未选择保存位置。</p>
           <label><input type="checkbox" id="backupPower">相机电量充足，电脑保持唤醒</label><label><input type="checkbox" id="backupSpace"> 保存位置有足够空间</label>
+          <div id="a7r3Boot0" hidden><label>A7R III boot0 备份（nflashaB0.read1.bin）</label><div class="actions"><button id="chooseBoot0">选择 boot0 备份</button></div><p class="selection" id="boot0Path">尚未选择 boot0 备份。</p></div>
           <div class="actions"><button id="backupControl">只检查转接头</button><button class="primary" id="startBackup">开始备份</button></div>
           <p id="backupTimer" class="timer"></p><progress id="backupProgress" max="1" value="0" hidden></progress><p class="result" id="backupResult">尚未开始。</p>
           <div id="backupRecovery" class="outcome" hidden>
@@ -125,5 +139,6 @@
   <script src="i18n.js"></script>
   <script src="renderer.js"></script>
   <script src="backup.js"></script>
+  <script src="stability.js"></script>
 </body>
 </html>

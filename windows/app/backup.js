@@ -1,5 +1,8 @@
 function verifiedCameraBackup(result) {
-  const regions = ['nflasha', 'nflashaB0', 'nflashaB1', 'cp-nor'];
+  const model = typeof connectionCameraModel === 'function' ? connectionCameraModel() : 'ILCE-7M4';
+  const regions = model === 'ILCE-7RM3'
+    ? ['nflasha', 'nflashaB0', 'nflashaB1']
+    : ['nflasha', 'nflashaB0', 'nflashaB1', 'cp-nor'];
   return result?.status === 'VERIFIED' &&
     regions.every(region => result.verified_regions?.includes(region));
 }
@@ -92,6 +95,8 @@ async function startBackup() {
     return setText('backupResult', '请确认供电和保存空间。');
   if (!state.attachOnly && !state.controlVerified) return setText('backupResult', '请先检查转接头。');
   if (!state.backupParent) return setText('backupResult', '请选择备份保存位置。');
+  if (connectionCameraModel() === 'ILCE-7RM3' && !state.boot0)
+    return setText('backupResult', 'A7R III 需要先选择 boot0 备份（nflashaB0.read1.bin）以提取解锁值。');
   if (state.backupRecovery) return;
   if (state.backupJob) {
     const saved = await run({ action: 'backup_resume_status', job_dir: state.backupJob }, 'backupResult');
@@ -99,7 +104,9 @@ async function startBackup() {
   }
   if (!state.backupJob) {
     const job = newJob('full_backup', state.backupParent);
-    const prepared = await run({ action: 'prepare', kind: 'full_backup', inputs: {}, output_dir: job }, 'backupResult');
+    const inputs = { camera_model: connectionCameraModel() };
+    if (connectionCameraModel() === 'ILCE-7RM3' && state.boot0) inputs.boot0 = state.boot0;
+    const prepared = await run({ action: 'prepare', kind: 'full_backup', inputs, output_dir: job }, 'backupResult');
     if (!prepared || prepared.status !== 'READY') return;
     state.backupJob = job;
     setText('recentBackup', '最近任务目录：' + job);
