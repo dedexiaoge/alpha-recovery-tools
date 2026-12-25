@@ -25,15 +25,16 @@ def emit(progress, stage, message, **fields):
         progress(dict(stage=stage, message=message, **fields))
 
 
-def resolve_snapshot(path):
+def resolve_snapshot(path, camera_model=None):
     p = Path(path).expanduser().resolve()
     candidates = (p, p/'snapshot')
+    allowed = ({camera_model} if camera_model else {MODEL, 'ILCE-7RM3'})
     for folder in candidates:
         manifest = folder/'snapshot.json'
         if manifest.is_file():
             row = json.loads(manifest.read_text())
-            if row.get('schema') == SCHEMA and row.get('camera_model') == MODEL:
-                return dict(path=str(folder), camera_model=MODEL)
+            if row.get('schema') == SCHEMA and row.get('camera_model') in allowed:
+                return dict(path=str(folder), camera_model=row['camera_model'])
     return None
 
 
@@ -46,10 +47,10 @@ def _regular(folder, name):
     return p
 
 
-def validate_snapshot(path, progress=None):
-    resolved = resolve_snapshot(path)
+def validate_snapshot(path, progress=None, camera_model=None):
+    resolved = resolve_snapshot(path, camera_model)
     if resolved is None:
-        raise ValueError('Select an M3 raw snapshot or its parent task folder')
+        raise ValueError('Select an M3/A7R3 raw eMMC snapshot or its parent task folder')
     folder = Path(resolved['path'])
     row = json.loads((folder/'snapshot.json').read_text())
     if not row.get('complete') or set(row.get('regions', {})) != set(REGIONS):
@@ -142,16 +143,16 @@ def _save(path, data):
         stream.write(data);stream.flush();os.fsync(stream.fileno())
 
 
-def backup(snapshot_dir, connect, progress=None):
+def backup(snapshot_dir, connect, progress=None, camera_model="ILCE-7M3"):
     folder = Path(snapshot_dir).expanduser().resolve()
     folder.mkdir(parents=True, exist_ok=True, mode=0o700)
     manifest = folder/'snapshot.json'
     row = json.loads(manifest.read_text()) if manifest.exists() else dict(
-        schema=SCHEMA, camera_model=MODEL, complete=False, raw=True,
+        schema=SCHEMA, camera_model=camera_model, complete=False, raw=True,
         includes=['physical eMMC user area', 'boot0', 'boot1', 'P5 startup snapshot'],
         excluded=['RPMB', 'external controller flash'], regions={})
-    if row.get('schema') != SCHEMA or row.get('camera_model') != MODEL:
-        raise ValueError('M3 backup task belongs to another snapshot format')
+    if row.get('schema') != SCHEMA or row.get('camera_model') != camera_model:
+        raise ValueError('Backup task belongs to another snapshot model or format')
     session = Session(connect, progress)
     try:
         sizes = {name:session.size(name) for name in REGIONS}
@@ -161,7 +162,7 @@ def backup(snapshot_dir, connect, progress=None):
         for name in REGIONS:
             region = row['regions'].setdefault(name, dict(size=sizes[name], segments=[]))
             if region['size'] != sizes[name]:
-                raise ValueError('M3 live eMMC size differs from backup task')
+                raise ValueError('Live eMMC size differs from backup task')
             # Verified segments remain immutable. Only a pending first read is
             # compared again after reconnect or restart.
             offset = 0
@@ -212,8 +213,8 @@ def backup(snapshot_dir, connect, progress=None):
                 first.unlink(); offset += size; done += size; session.progressed()
                 emit(progress, 'backup_verified', 'M3 chunk double-read verified', region=name, bytes=done, total=total)
         row['complete'] = True;_durable_json(manifest, row)
-        return dict(status='VERIFIED', camera_model=MODEL, snapshot=str(folder), bytes=total,
-                    message='M3 eMMC user area and both boot areas double-read verified')
+        return dict(status='VERIFIED', camera_model=camera_model, snapshot=str(folder), bytes=total,
+                    message='eMMC user area and both boot areas double-read verified')
     finally:
         session.close()
 
@@ -222,7 +223,8 @@ def restore(snapshot_dir, job_dir, connect, progress=None):
     folder, snapshot = validate_snapshot(snapshot_dir, progress)
     job = Path(job_dir).expanduser().resolve();job.mkdir(parents=True, exist_ok=True, mode=0o700)
     receipt_path = job/'m3-restore.json'
-    receipt = dict(schema='camera-recovery-m3-restore-v1', camera_model=MODEL,
+    camera_model = snapshot['camera_model']
+    receipt = dict(schema='camera-recovery-m3-restore-v1', camera_model=camera_model,
                    snapshot=str(folder), status='INCOMPLETE', processed=0, verified=0, failed=0, inflight=None)
     _durable_json(receipt_path, receipt)
     session = Session(connect, progress)
@@ -273,7 +275,7 @@ def restore(snapshot_dir, job_dir, connect, progress=None):
                          processed=receipt['processed'], total=total, verified=receipt['verified'], failed=receipt['failed'])
         receipt['status'] = 'VERIFIED' if not receipt['failed'] else 'PARTIAL'
         _durable_json(receipt_path, receipt)
-        return dict(status=receipt['status'], camera_model=MODEL, emmc_status=receipt['status'],
+        return dict(status=receipt['status'], camera_model=camera_model, emmc_status=receipt['status'],
                     nor_status='NOT_REQUIRED', processed=receipt['processed'],
                     verified=receipt['verified'], failed=receipt['failed'],
                     message='M3 eMMC restore verified' if not receipt['failed'] else f"Restore completed with {receipt['failed']} fragments not restored")

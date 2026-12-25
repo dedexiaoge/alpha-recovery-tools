@@ -901,29 +901,30 @@ class Backend:
 
     @staticmethod
     def _m3_storage_task(task):
-        return (task.get("inputs", {}).get("camera_model") == "ILCE-7M3" and
+        return (task.get("inputs", {}).get("camera_model") in ("ILCE-7M3", "ILCE-7RM3") and
                 task.get("kind") in ("full_backup", "scoped_restore"))
 
     def _m3_prepare_storage(self, kind, inputs, output_dir, progress):
         from . import m3_storage
+        model = inputs.get("camera_model", "ILCE-7M3")
         inputs = dict(inputs)
         target_pin = None
         if kind == "scoped_restore":
-            target, _ = m3_storage.validate_snapshot(inputs["target_snapshot"], progress)
+            target, _ = m3_storage.validate_snapshot(inputs["target_snapshot"], progress, camera_model=model)
             inputs["target_snapshot"] = str(target)
             target_pin = tx.digest(target / "snapshot.json")
         output_dir.mkdir(mode=0o700, parents=True, exist_ok=False)
-        plan_digest = hashlib.sha256(json.dumps({"kind": kind, "model": "ILCE-7M3",
+        plan_digest = hashlib.sha256(json.dumps({"kind": kind, "model": model,
                                                 "target": target_pin}, sort_keys=True).encode()).hexdigest()
         task = {"schema": "camera-task-v1", "kind": kind, "inputs": inputs,
                 "created_utc": datetime.now(timezone.utc).isoformat(),
                 "plan_digest": plan_digest, "capability_verified": True,
                 "m3_raw_storage": True, "target_snapshot_sha256": target_pin,
-                **ram.pair_metadata("ILCE-7M3")}
+                **ram.pair_metadata(model)}
         tx.durable_json(output_dir / "task.json", task)
-        return _m3_result(output_dir, "READY", "M3 raw eMMC task prepared",
+        return _m3_result(output_dir, "READY", "raw eMMC task prepared",
                        "Check the selected model and start", confirmation=True,
-                       plan_digest=plan_digest, capability_verified=True, camera_model="ILCE-7M3")
+                       plan_digest=plan_digest, capability_verified=True, camera_model=model)
 
     @staticmethod
     def _m3_progress(progress):
@@ -943,7 +944,7 @@ class Backend:
 
     def _m3_finish_storage(self, job_dir, task, result, progress):
         """One durable exit intent; never reset/re-enter after an uncertain reboot."""
-        result.update(normal_return_handled=True, camera_model="ILCE-7M3")
+        result.update(normal_return_handled=True, camera_model=(task.get("inputs") or {}).get("camera_model", "ILCE-7M3"))
         path = job_dir / "m3-return-normal.json"
         if path.exists():
             result["normal_mode_status"] = json.loads(path.read_text()).get("status", "UNKNOWN")
@@ -978,17 +979,19 @@ class Backend:
 
     def _m3_apply_backup(self, job_dir, task, progress):
         from . import m3_storage
+        model = task["inputs"].get("camera_model", "ILCE-7M3")
         try:
             saved = m3_storage.backup(job_dir / "snapshot", lambda reason: self._transport(task, progress),
-                                      self._m3_progress(progress))
+                                      self._m3_progress(progress), camera_model=model)
             return {**_result(job_dir, saved["status"], saved["message"], "Verify saved backup files"),
                     **saved, "normal_return_handled": True, "capability_verified": True}
         except Exception as exc:
             return _m3_result(job_dir, "INCOMPLETE", str(exc), "Select this backup task to retry remaining chunks",
-                           camera_model="ILCE-7M3", normal_return_handled=True)
+                           camera_model=model, normal_return_handled=True)
 
     def _m3_restore_storage(self, job_dir, task, progress):
         from . import m3_storage
+        model = task["inputs"].get("camera_model", "ILCE-7M3")
         target = _path(task["inputs"]["target_snapshot"])
         try:
             if tx.digest(target / "snapshot.json") != task["target_snapshot_sha256"]:
@@ -1003,7 +1006,7 @@ class Backend:
         except Exception as exc:
             return _m3_result(job_dir, "INCOMPLETE", str(exc),
                            "Select the same backup to create a new restore task",
-                           camera_model="ILCE-7M3", normal_return_handled=True, nor_status="NOT_REQUIRED")
+                           camera_model=model, normal_return_handled=True, nor_status="NOT_REQUIRED")
 
     def prepare(self, kind: str, inputs: dict, output_dir: Path,
                 progress: Progress | None = None) -> dict:
@@ -1014,7 +1017,7 @@ class Backend:
             raise FileExistsError(f"new task directory required: {output_dir}")
         inputs = _inputs(inputs)
         _check_model_scope(kind, inputs)
-        if inputs.get("camera_model") == "ILCE-7M3" and kind in ("full_backup", "scoped_restore"):
+        if inputs.get("camera_model") in ("ILCE-7M3", "ILCE-7RM3") and kind in ("full_backup", "scoped_restore"):
             return self._m3_prepare_storage(kind, inputs, output_dir, progress)
         if kind == "scoped_restore":
             inputs["target_snapshot"] = str(_restore_snapshot_folder(_path(inputs["target_snapshot"])))
@@ -2244,14 +2247,16 @@ class Backend:
             return _result(job_dir, "NEEDS_USER_ACTION", "Sony USB update has not started",
                            "Review the saved recovery plan before continuing")
         if self._m3_storage_task(task):
+            model = task["inputs"].get("camera_model", "ILCE-7M3")
             if task["kind"] == "scoped_restore":
                 from . import m3_storage
-                m3_storage.validate_snapshot(task["inputs"]["target_snapshot"], self._m3_progress(progress))
+                m3_storage.validate_snapshot(task["inputs"]["target_snapshot"], self._m3_progress(progress),
+                                             camera_model=model)
             with self._transport(task, progress) as transport:
                 sizes = {name: transport.region_size(name) for name in ("nflasha", "nflashaB0", "nflashaB1")}
             tx.durable_json(job_dir / "region-sizes.json", sizes)
-            return _m3_result(job_dir, "READY", "M3 full eMMC extents checked", "Start raw storage task",
-                           camera_model="ILCE-7M3", plan_digest=task["plan_digest"], capability_verified=True)
+            return _m3_result(job_dir, "READY", "full eMMC extents checked", "Start raw storage task",
+                           camera_model=model, plan_digest=task["plan_digest"], capability_verified=True)
         kind = task["kind"]
         if kind == "scoped_restore" and task.get("validation_mode") != scoped_restore_plan.FRAGMENT_VALIDATION_MODE:
             return _result(job_dir, "NEEDS_USER_ACTION", "Old restore tasks are not continued",
@@ -2550,8 +2555,9 @@ class Backend:
             path = folder / "snapshot.json"
             row = json.loads(path.read_text()) if path.exists() else {}
             return _m3_result(job_dir, "VERIFIED" if row.get("complete") else "READY",
-                           "M3 backup checkpoint retained", "Continue the remaining double-read chunks",
-                           camera_model="ILCE-7M3", resumable=not row.get("complete", False), snapshot=str(folder))
+                           "raw eMMC backup checkpoint retained", "Continue the remaining double-read chunks",
+                           camera_model=task["inputs"].get("camera_model", "ILCE-7M3"),
+                           resumable=not row.get("complete", False), snapshot=str(folder))
         if _task(job_dir)["kind"] != "full_backup":
             raise ValueError("select an existing full backup task")
         mismatch = (snapshot.saved_emmc_drift(job_dir / "snapshot")
@@ -2639,14 +2645,16 @@ class Backend:
                            "Review the saved recovery plan before continuing")
         if self._m3_storage_task(task):
             from . import m3_storage
+            model = task["inputs"].get("camera_model", "ILCE-7M3")
             if task["kind"] == "scoped_restore":
                 path = job_dir / "m3-restore.json"
                 saved = json.loads(path.read_text()) if path.exists() else {"status": "INCOMPLETE"}
-                return _m3_result(job_dir, saved["status"], "M3 restore receipt", "Check camera functions",
-                               camera_model="ILCE-7M3", normal_return_handled=True, nor_status="NOT_REQUIRED")
-            folder, row = m3_storage.validate_snapshot(job_dir / "snapshot", self._m3_progress(progress))
-            result = _m3_result(job_dir, "VERIFIED", "M3 full raw backup verified", "Keep the entire snapshot folder",
-                             snapshot=str(folder), camera_model="ILCE-7M3", normal_return_handled=True)
+                return _m3_result(job_dir, saved["status"], "eMMC restore receipt", "Check camera functions",
+                               camera_model=model, normal_return_handled=True, nor_status="NOT_REQUIRED")
+            folder, row = m3_storage.validate_snapshot(job_dir / "snapshot", self._m3_progress(progress),
+                                                       camera_model=model)
+            result = _m3_result(job_dir, "VERIFIED", "full raw eMMC backup verified", "Keep the entire snapshot folder",
+                             snapshot=str(folder), camera_model=model, normal_return_handled=True)
             return self._m3_finish_storage(job_dir, task, result, progress)
         kind = task["kind"]
         _check_manifest_pin(job_dir, task)

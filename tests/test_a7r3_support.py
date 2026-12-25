@@ -56,6 +56,8 @@ class A7R3SupportTests(unittest.TestCase):
         self.assertNotIn('ILCE-7RM3', sd_models.SUPPORTED_GUIDED_MODELS)
         self.assertIn('ILCE-7RM3', sd_models.SUPPORTED_STORAGE_MODELS)
         task_backend._check_model_scope('full_backup', {'camera_model': 'ILCE-7RM3'})
+        self.assertTrue(task_backend.Backend._m3_storage_task({'kind': 'full_backup', 'inputs': {'camera_model': 'ILCE-7RM3'}}))
+        self.assertTrue(task_backend.Backend._m3_storage_task({'kind': 'scoped_restore', 'inputs': {'camera_model': 'ILCE-7RM3'}}))
         with self.assertRaises(ValueError):
             task_backend._check_model_scope('stock_sd_recovery', {'camera_model': 'ILCE-7RM3', 'payload': 'x'})
 
@@ -63,11 +65,11 @@ class A7R3SupportTests(unittest.TestCase):
         self.assertTrue(ram.uses_pair('ILCE-7RM3'))
         profile = ram.profile('ILCE-7RM3')
         self.assertEqual(profile['product'], 'A7R3')
-        self.assertEqual(profile['stage2_version'], b'a7r3-stage2-flash-20261127')
+        self.assertEqual(profile['stage2_version'], b'm3-stage2-raw-20261216')
         self.assertEqual(profile['immutable_size'], 0x1970)
         pins = ram.pair_metadata('ILCE-7RM3')
         self.assertEqual(pins['stage2_sha256'],
-                         'b0167a9f2876d638726bfa06b21bb62705854f9985a0f5f3aedca99baa395ea9')
+                         '33714d3201a7521858820f7a8b517516435dc329cacbfef5dd79f419d20465ec')
         self.assertEqual(transport.fastboot_products('ILCE-7RM3'), ('A7R3',))
         self.assertTrue(transport.valid_region('nflashaB0', 'ILCE-7RM3'))
         self.assertFalse(transport.valid_region('cp-nor', 'ILCE-7RM3'))

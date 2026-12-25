@@ -41,11 +41,10 @@ M3_ASSETS = (
     ("m3-usb/stage2-raw.bin", 7476, "33714d3201a7521858820f7a8b517516435dc329cacbfef5dd79f419d20465ec"),
 )
 M3_STAGE2_VERSION = b"m3-stage2-raw-20261216"
-R3_ASSETS = (
-    ("m3-usb/stage1.bin", 6516, "aade8d1fde6ecb6d931971ec3364590b6ddd0b6e9c8bb6247ff1471d70d96d22"),
-    ("a7r3-usb/stage2-flash.bin", 7532, "b0167a9f2876d638726bfa06b21bb62705854f9985a0f5f3aedca99baa395ea9"),
-)
-R3_STAGE2_VERSION = b"a7r3-stage2-flash-20261127"
+# The capacity-corrected raw stage2 is shared across the CXD90045 models:
+# its only upstream changes are the build id and nflasha = EXT_CSD.SEC_COUNT.
+R3_ASSETS = M3_ASSETS
+R3_STAGE2_VERSION = M3_STAGE2_VERSION
 
 def profile(camera_model="ILCE-7M4"):
     if camera_model == "ILCE-7RM3":

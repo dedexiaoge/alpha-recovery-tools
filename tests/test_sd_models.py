@@ -188,6 +188,8 @@ class TrueP1Tests(unittest.TestCase):
 
     def test_new_models_reject_missing_or_corrupt_bundled_asset(self):
         for model_id in NEW_MODELS:
+            if sd_models.get_sd_model(model_id).recovery_transport != "sd":
+                continue  # ILCE-7M3 uses the USB updater, not SD initrd assets.
             with self.subTest(model=model_id), tempfile.TemporaryDirectory() as directory:
                 fs = Fat(self.fixture(model_id))
                 target = fs.read("boot/initrd.img")

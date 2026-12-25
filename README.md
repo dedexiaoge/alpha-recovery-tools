@@ -55,7 +55,7 @@ flowchart TD
 
 ## A7R III (ILCE-7RM3) notes
 
-- **Supported scope**: backup (3 raw regions + 16 plaintext partitions) and restore write-back (fragment diff + readback verification) are verified on hardware. A7R III eMMC partitions are plaintext (SDM2 magic `82461.00`, byte-unit offsets, partition types 0/1/2), unlike the AES-XTS encrypted A7 IV partitions, so no key derivation is needed.
+- **Supported scope**: a full raw eMMC snapshot of the three exposed regions — the complete physical `nflasha` user area sized from EXT_CSD `SEC_COUNT`, plus `nflashaB0` and `nflashaB1` — double-read verified, with fragment diff restore and immediate readback. Coverage does not depend on the SDM2 partition table. A7R III eMMC is plaintext (SDM2 magic `82461.00`, byte-unit), unlike the AES-XTS encrypted A7 IV, so no key derivation is needed. The upstream A7R3 backup/restore route was hardware-verified by its author; the capacity-corrected stage2 shared with the A7 III still needs one R3 re-confirmation.
 - **Unlock value**: unique per camera, derived by the tools from the 8-byte `(V, C)` pair at `boot0` offset `0x200` satisfying `crc32(V || C) == 0xFFFFFFFF`. It is never hardcoded or written to disk. Select your own `boot0` backup on the connection and backup pages.
 
 ### Getting boot0 for the first time
