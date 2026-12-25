@@ -30,6 +30,12 @@ P1_FIXTURES = {
     "ILCE-1": "historical/A1/1.35/nflasha1",
     "ILCE-7SM3": "historical/A7SM3/2.15/nflasha1",
     "ILME-FX3": "historical/FX3/2.05/nflasha1",
+    # These four guided entries are experimental aliases to the reviewed
+    # family initrd until a same-model updater P1 becomes available.
+    "ILCE-1M2": "historical/A1/1.35/nflasha1",
+    "ILCE-9M3": "historical/A1/1.35/nflasha1",
+    "ILME-FX2": "historical/FX3/2.05/nflasha1",
+    "ILME-FX3A": "historical/FX3/2.05/nflasha1",
     "ILME-FX30": "FX30/bridge-1.05/tar/0400_updater/dev/nflasha1",
     "ILME-FX6": "historical/FX6/6.02/nflasha1",
 }
@@ -48,7 +54,7 @@ class ModelRegistryTests(unittest.TestCase):
     def test_capabilities_are_explicit_and_immutable(self):
         rows = sd_models.guided_models()
         self.assertEqual(tuple(row["id"] for row in rows), sd_models.SUPPORTED_GUIDED_MODELS)
-        self.assertEqual(len(rows), 8)
+        self.assertEqual(len(rows), 12)
         self.assertNotIn("ZV-E10", sd_models.SUPPORTED_GUIDED_MODELS)
         for row in rows:
             model = sd_models.get_sd_model(row["id"])
@@ -58,7 +64,7 @@ class ModelRegistryTests(unittest.TestCase):
             self.assertEqual(model.settings_size, 20_971_520)
             with self.assertRaises(FrozenInstanceError):
                 model.platform = "different"
-        for value in ("ZV-E10", "ILCE-1M2", "", None, {}):
+        for value in ("ZV-E10", "ILCE-7C", "", None, {}):
             with self.subTest(value=value), self.assertRaises(StockRecoveryError):
                 sd_models.get_sd_model(value)
         self.assertEqual(sd_models.get_sd_model("ILCE-1").initrd_asset,

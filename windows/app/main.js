@@ -309,7 +309,7 @@ function createWindow() {
           log: document.getElementById('logText').textContent,
           untranslated: (document.querySelector('.shell').textContent.match(/[\u3400-\u9fff]+/g) || []) };
       })()`);
-      if (result.pages.length !== 6 || result.modelCount !== 22 || !result.freshRestore || result.language !== 'en' || !result.title.includes('Multi adapter') ||
+      if (result.pages.length !== 6 || result.modelCount !== 25 || !result.freshRestore || result.language !== 'en' || !result.title.includes('Multi adapter') ||
           !result.result.includes('ALREADY_INSTALLED') ||
           !result.chineseResult.includes('转接头已安装') || !result.log.includes('reconcile') ||
           result.untranslated.length)
@@ -345,7 +345,7 @@ ipcMain.handle('open-firmware-archive', (_event, model) => {
 });
 
 ipcMain.handle('open-support', (_event, model) => {
-  const models = ['ILCE-7M4','ILCE-7RM5','ILCE-7RM3','ILCE-7RM4A','ILCE-7M3','ILCE-7C','ILCE-7RM4','ILCE-9','ILCE-9M2','ILCE-6400','ILCE-6600','ZV-1','ZV-E10','ILCE-7SM3','ILCE-1','ILCE-1M2','ILCE-9M3','ILME-FX2','ILME-FX3','ILME-FX3A','ILME-FX6','ILME-FX30'];
+  const models = ['ILCE-7M4','ILCE-7M3','ILCE-7RM5','ILCE-7RM4A','ILCE-7RM3','ILCE-7RM4','ILCE-7RM3A','ILCE-7SM3','ILCE-6600','ILCE-6400A','ILCE-6400','ILCE-6100A','ILCE-6100','ILCE-9M3','ILCE-9M2','ILCE-9','ILCE-1M2','ILCE-1','ILME-FX6','ILME-FX3A','ILME-FX3','ILME-FX30','ILME-FX2','ZV-1A','ZV-1'];
   if (!models.includes(model)) throw new Error('Unsupported camera model');
   const product = model === 'ILME-FX6' ? 'ilme-fx6v' : model.toLowerCase();
   return shell.openExternal(`https://www.sony.com/electronics/support/product/${product}/downloads`);

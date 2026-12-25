@@ -567,31 +567,35 @@ private struct SDCamera: Identifiable {
 
     static let models = [
         Self(id: "ILCE-7M4", name: "A7 IV"),
-        Self(id: "ILCE-7RM5", name: "A7R V"),
-        Self(id: "ILCE-7RM3", name: "A7R III"),
-        Self(id: "ILCE-7RM4A", name: "A7R IVA"),
-        Self(id: "ILCE-7C", name: "A7C", experimental: true),
-        Self(id: "ILCE-7RM4", name: "A7R IV", experimental: true),
-        Self(id: "ILCE-9", name: "A9", experimental: true),
-        Self(id: "ILCE-9M2", name: "A9 II", experimental: true),
-        Self(id: "ILCE-6400", name: "α6400", experimental: true),
-        Self(id: "ILCE-6600", name: "α6600", experimental: true),
-        Self(id: "ZV-1", name: "ZV-1", experimental: true),
-        Self(id: "ZV-E10", name: "ZV-E10", experimental: true),
         Self(id: "ILCE-7M3", name: "A7 III"),
-        Self(id: "ILCE-7SM3", name: "A7S III"),
-        Self(id: "ILCE-1", name: "A1"),
-        Self(id: "ILCE-1M2", name: "A1 II"),
-        Self(id: "ILCE-9M3", name: "A9 III"),
-        Self(id: "ILME-FX2", name: "FX2"),
-        Self(id: "ILME-FX3", name: "FX3"),
-        Self(id: "ILME-FX3A", name: "FX3A"),
-        Self(id: "ILME-FX6", name: "FX6"),
-        Self(id: "ILME-FX30", name: "FX30"),
+        Self(id: "ILCE-7RM5", name: "A7R V"),
+        Self(id: "ILCE-7RM4A", name: "A7R IVA"),
+        Self(id: "ILCE-7RM3", name: "A7R III"),
+        Self(id: "ILCE-7RM4", name: "A7R IV", experimental: true),
+        Self(id: "ILCE-7RM3A", name: "A7R IIIA", experimental: true),
+        Self(id: "ILCE-7SM3", name: "A7S III", experimental: true),
+        Self(id: "ILCE-6600", name: "α6600", experimental: true),
+        Self(id: "ILCE-6400A", name: "α6400A", experimental: true),
+        Self(id: "ILCE-6400", name: "α6400", experimental: true),
+        Self(id: "ILCE-6100A", name: "α6100A", experimental: true),
+        Self(id: "ILCE-6100", name: "α6100", experimental: true),
+        Self(id: "ILCE-9M3", name: "A9 III", experimental: true),
+        Self(id: "ILCE-9M2", name: "A9 II", experimental: true),
+        Self(id: "ILCE-9", name: "A9", experimental: true),
+        Self(id: "ILCE-1M2", name: "A1 II", experimental: true),
+        Self(id: "ILCE-1", name: "A1", experimental: true),
+        Self(id: "ILME-FX6", name: "FX6", experimental: true),
+        Self(id: "ILME-FX3A", name: "FX3A", experimental: true),
+        Self(id: "ILME-FX3", name: "FX3", experimental: true),
+        Self(id: "ILME-FX30", name: "FX30", experimental: true),
+        Self(id: "ILME-FX2", name: "FX2", experimental: true),
+        Self(id: "ZV-1A", name: "ZV-1A", experimental: true),
+        Self(id: "ZV-1", name: "ZV-1", experimental: true),
     ]
     static let cxd90045StorageIDs: Set<String> = [
-        "ILCE-7M3", "ILCE-7RM3", "ILCE-7RM4A", "ILCE-7C", "ILCE-7RM4",
-        "ILCE-9", "ILCE-9M2", "ILCE-6400", "ILCE-6600", "ZV-1", "ZV-E10",
+        "ILCE-7M3", "ILCE-7RM4A", "ILCE-7RM3", "ILCE-7RM4", "ILCE-7RM3A",
+        "ILCE-6600", "ILCE-6400A", "ILCE-6400", "ILCE-6100A", "ILCE-6100",
+        "ILCE-9M2", "ILCE-9", "ZV-1A", "ZV-1",
     ]
     static let fx6Instructions = "请安全推出卡片。连接原装 AC 电源，将存有 BODYDATA.DAT 的 SDXC 或 CFexpress Type A 卡插入卡槽 B。打开 Maintenance（维护）→ Version（版本）→ Version Up（版本更新），核对版本后按屏幕提示执行。"
     static let slot1Instructions = "将卡插入卡槽 1，打开菜单 → 设置 → 设置选项 → 版本。如果有“机身”，先选“机身”，再选“软件更新”。请按相机提示核对目标版本并完成更新。"
@@ -3613,8 +3617,8 @@ private struct ContentView: View {
                     "https://bluepotato.shop/a7r5images.html",
                   SDCamera.models.first(where: { $0.id == "ILCE-7M4" })?.firmwareDownloadsURL?.absoluteString ==
                     "https://bluepotato.shop/a74images.html",
-                  SDCamera.models.count == 22,
-                  Set(SDCamera.models.map(\.id)).count == 22 else {
+                  SDCamera.models.count == 25,
+                  Set(SDCamera.models.map(\.id)).count == 25 else {
                 throw NSError(domain: "SDCopyProof", code: 5)
             }
             model.loadSDModels()

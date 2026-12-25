@@ -5,7 +5,7 @@ import json
 import unittest
 from unittest.mock import patch
 from recovery_tool import task_worker
-from recovery_tool.sd_models import guided_models, SUPPORTED_GUIDED_MODELS
+from recovery_tool.sd_models import guided_models, SUPPORTED_GUIDED_MODELS, get_sd_model
 
 
 class GuidedModelMetadataTests(unittest.TestCase):
@@ -25,3 +25,19 @@ class GuidedModelMetadataTests(unittest.TestCase):
         self.assertEqual(rows['ILCE-7M3']['platform'], 'arm32')
         self.assertEqual(rows['ILCE-7M3']['recovery_transport'], 'usb')
         self.assertIsNone(rows['ILCE-7M3']['card_slot'])
+
+    def test_new_4th_gen_guided_models_are_experimental(self):
+        rows = {x['id']: x for x in guided_models()}
+        for model in ('ILCE-1M2', 'ILCE-9M3', 'ILME-FX2', 'ILME-FX3A'):
+            with self.subTest(model=model):
+                self.assertIn(model, rows)
+                self.assertEqual(rows[model]['platform'], 'arm64')
+                self.assertFalse(rows[model]['hardware_tested'])
+        self.assertEqual(get_sd_model('ILCE-1M2').initrd_asset,
+                         get_sd_model('ILCE-1').initrd_asset)
+        self.assertEqual(get_sd_model('ILCE-9M3').initrd_asset,
+                         get_sd_model('ILCE-1').initrd_asset)
+        self.assertEqual(get_sd_model('ILME-FX2').initrd_asset,
+                         get_sd_model('ILME-FX3').initrd_asset)
+        self.assertEqual(get_sd_model('ILME-FX3A').initrd_asset,
+                         get_sd_model('ILME-FX3').initrd_asset)

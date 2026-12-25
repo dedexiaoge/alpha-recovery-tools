@@ -30,6 +30,8 @@ class SDModel:
 
 _A1_INITRD = ("stock-a1-135-initrd.img", 9_097_216,
                "3614783c3ebfa0ce248fe1588b7c0ef6f17d95f7e7e3842895081fcf074fdde1")
+_FX3_INITRD = ("stock-fx3-205-initrd.img", 9_097_216,
+               "d5c4795c962750d2d9b6c4a387d927d05bdf59d4427054e857ba6146790ae790")
 _MODELS = {model.id: model for model in (
     SDModel("ILCE-7M4", "Sony α7 IV", "arm64", 25_100_288, 20_971_520,
             ("sony-602-initrd.img", 9_097_216,
@@ -51,9 +53,7 @@ _MODELS = {model.id: model for model in (
     SDModel("ILCE-7SM3", "Sony α7S III", "arm64", 25_100_288, 20_971_520,
             _A1_INITRD, "2.15"),
     SDModel("ILME-FX3", "Sony FX3", "arm64", 25_100_288, 20_971_520,
-            ("stock-fx3-205-initrd.img", 9_097_216,
-             "d5c4795c962750d2d9b6c4a387d927d05bdf59d4427054e857ba6146790ae790"),
-            "2.05"),
+            _FX3_INITRD, "2.05"),
     SDModel("ILME-FX30", "Sony FX30", "arm64", 25_100_288, 20_971_520,
             ("stock-fx30-105-initrd.img", 9_097_216,
              "2175a3b972b2b402469195ea567c7c61c9af2a6028594eeb7738bf3f43836089"),
@@ -62,6 +62,17 @@ _MODELS = {model.id: model for model in (
             ("stock-fx6-602-initrd.img", 6_914_048,
              "5032fc777296e3e1f1b3bb6c7f2f249f18ee135f3c2424f83b7b6fff1e5831c0"),
             "6.02", card_slot="B"),
+    # Experimental guided recovery for the remaining 4th-gen Multi bodies.
+    # Their official packages do not publish an updater P1 initrd yet; these
+    # alias the closest reviewed CXD90057 initrd pending hardware validation.
+    SDModel("ILCE-1M2", "Sony α1 II", "arm64", 25_100_288, 20_971_520,
+            _A1_INITRD, "4.00"),
+    SDModel("ILCE-9M3", "Sony α9 III", "arm64", 25_100_288, 20_971_520,
+            _A1_INITRD, "4.00"),
+    SDModel("ILME-FX2", "Sony FX2", "arm64", 25_100_288, 20_971_520,
+            _FX3_INITRD, "1.01"),
+    SDModel("ILME-FX3A", "Sony FX3A", "arm64", 25_100_288, 20_971_520,
+            _FX3_INITRD, "2.02"),
 )}
 
 SUPPORTED_GUIDED_MODELS = tuple(_MODELS)
@@ -75,20 +86,24 @@ class StorageModel:
     experimental: bool = False
 
 
-# Full CXD90045 raw-eMMC candidates. Verified: A7 III, A7R III, A7R IVA.
+# E-mount CXD90045 bodies with a Multi/Micro USB terminal. A7C and ZV-E10
+# are excluded (no Multi terminal). Verified: A7 III, A7R IVA, A7R III.
 # Everything else is an explicitly experimental profile with the same code path.
 CXD90045_STORAGE_MODELS = (
     StorageModel("ILCE-7M3", "Sony α7 III"),
-    StorageModel("ILCE-7RM3", "Sony α7R III"),
     StorageModel("ILCE-7RM4A", "Sony α7R IVA"),
-    StorageModel("ILCE-7C", "Sony α7C", experimental=True),
+    StorageModel("ILCE-7RM3", "Sony α7R III"),
     StorageModel("ILCE-7RM4", "Sony α7R IV", experimental=True),
-    StorageModel("ILCE-9", "Sony α9", experimental=True),
-    StorageModel("ILCE-9M2", "Sony α9 II", experimental=True),
-    StorageModel("ILCE-6400", "Sony α6400", experimental=True),
+    StorageModel("ILCE-7RM3A", "Sony α7R IIIA", experimental=True),
     StorageModel("ILCE-6600", "Sony α6600", experimental=True),
+    StorageModel("ILCE-6400A", "Sony α6400A", experimental=True),
+    StorageModel("ILCE-6400", "Sony α6400", experimental=True),
+    StorageModel("ILCE-6100A", "Sony α6100A", experimental=True),
+    StorageModel("ILCE-6100", "Sony α6100", experimental=True),
+    StorageModel("ILCE-9M2", "Sony α9 II", experimental=True),
+    StorageModel("ILCE-9", "Sony α9", experimental=True),
+    StorageModel("ZV-1A", "Sony ZV-1A", experimental=True),
     StorageModel("ZV-1", "Sony ZV-1", experimental=True),
-    StorageModel("ZV-E10", "Sony ZV-E10", experimental=True),
 )
 CXD90045_STORAGE_IDS = tuple(model.id for model in CXD90045_STORAGE_MODELS)
 VERIFIED_CXD90045_MODELS = tuple(model.id for model in CXD90045_STORAGE_MODELS

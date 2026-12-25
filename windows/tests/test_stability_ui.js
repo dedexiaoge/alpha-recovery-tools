@@ -17,7 +17,7 @@ function fixture() {
     async stopStability() { stopCalls++; }
   } }, state, byId,
     setText(id, text) { byId(id).dataset.sourceText = text; byId(id).textContent = text; },
-    status() {}, connectionCameraModel: () => 'ILCE-7M4',
+    status() {}, connectionCameraModel: () => 'ILCE-7M4', cxd90045StorageModel: () => false,
     setInterval(fn) { tick = fn; return 1; }, clearInterval() { tick = null; },
     run(request, resultId) {
       calls++; state.busy = true;

@@ -7,13 +7,15 @@ from recovery_tool.task_backend import Backend, _check_model_scope
 
 class CXD90045StorageModelTests(unittest.TestCase):
   def test_all_registered_cxd90045_models_use_shared_storage_route(self):
-      assert sd_models.VERIFIED_CXD90045_MODELS == (
-          'ILCE-7M3', 'ILCE-7RM3', 'ILCE-7RM4A')
+      assert set(sd_models.VERIFIED_CXD90045_MODELS) == {
+          'ILCE-7M3', 'ILCE-7RM3', 'ILCE-7RM4A'}
       assert set(sd_models.EXPERIMENTAL_STORAGE_MODELS) == {
-          'ILCE-7C', 'ILCE-7RM4', 'ILCE-9', 'ILCE-9M2', 'ILCE-6400',
-          'ILCE-6600', 'ZV-1', 'ZV-E10'}
-      assert len(sd_models.CXD90045_STORAGE_MODELS) == 11
-      assert len(set(sd_models.CXD90045_STORAGE_IDS)) == 11
+          'ILCE-7RM4', 'ILCE-7RM3A', 'ILCE-6600', 'ILCE-6400A', 'ILCE-6400',
+          'ILCE-6100A', 'ILCE-6100', 'ILCE-9M2', 'ILCE-9', 'ZV-1A', 'ZV-1'}
+      assert len(sd_models.CXD90045_STORAGE_MODELS) == 14
+      assert len(set(sd_models.CXD90045_STORAGE_IDS)) == 14
+      assert 'ILCE-7C' not in sd_models.CXD90045_STORAGE_IDS
+      assert 'ZV-E10' not in sd_models.CXD90045_STORAGE_IDS
       for model in sd_models.CXD90045_STORAGE_MODELS:
           assert model.id in sd_models.SUPPORTED_STORAGE_MODELS
           assert ram.uses_pair(model.id) is True
