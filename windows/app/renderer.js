@@ -15,6 +15,23 @@ function setText(id, text) {
   element.textContent = window.localization.translate(element.dataset.sourceText);
 }
 function value(row, key) { return row && row[key] != null ? String(row[key]) : ''; }
+
+function strongTextMarkup(text) {
+  const escape = part => String(part).replace(/[&<>]/g, ch => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;' }[ch]));
+  return String(text).split('**').map((part, index) =>
+    index % 2 ? `<strong>${escape(part)}</strong>` : escape(part)).join('');
+}
+function setNorGuidance(text) {
+  const element = byId('restoreResult');
+  element.dataset.sourceText = text == null ? '' : String(text);
+  element.innerHTML = strongTextMarkup(window.localization.translate(element.dataset.sourceText));
+  element.classList.add('nor-timeout-guidance');
+}
+window.refreshNorGuidance = () => {
+  const element = byId('restoreResult');
+  const source = element?.dataset?.sourceText || '';
+  if (source.includes('**')) element.innerHTML = strongTextMarkup(window.localization.translate(source));
+};
 function newJob(kind, parent = state.taskRoot) {
   const stamp = new Date().toISOString().replace(/[:.]/g, '-');
   return `${parent}\\${kind}-${stamp}-${Math.random().toString(16).slice(2, 8).toUpperCase()}`;
@@ -323,7 +340,7 @@ function norWaitTimeoutText(result) {
   if (result.nor_status === 'WAIT_TIMEOUT') {
     if (result.nor_wait_timeout !== true || result.task_blocker_retired !== true) return null;
   } else if (!['INCOMPLETE', 'UNKNOWN', 'NOT_STARTED'].includes(result.nor_status)) return null;
-  return "eMMC 存储恢复已完成并验证。\n\n如果这里显示 eMMC 已恢复、NOR 未恢复，这是正常现象：相机重启后没有返回 NOR 的读回检查结果。本次电脑端等待已结束，旧任务已解除阻塞。\n\n请冷启动相机（拔电池启动）：关闭电源，断开所有 USB 连接，取出电池，等待 1 分钟，装回电池并开机。开机后请自行在相机菜单中检查系统版本，并确认取景、菜单和拍照正常。\n\n如果冷启动后系统版本仍不正确或相机功能异常，再用同一份备份重新开始恢复。";
+  return "eMMC 存储恢复已完成并验证。\n如果这里显示 eMMC 已恢复、NOR 未恢复，这是正常现象。\n**请冷启动相机（拔电池启动）：关闭电源，断开所有 USB，取出电池，等待 1 分钟，装回电池并开机。开机后自行在相机菜单中检查系统版本，并确认取景、菜单和拍照正常。**\n只有冷启动后系统版本仍不正确或功能异常，才用同一份备份重新恢复。";
 }
 
 async function startRestore() {
@@ -365,8 +382,7 @@ async function startRestore() {
     state.failed = result.failed_fragments ?? state.failed;
     const timeoutText = norWaitTimeoutText(result);
     if (timeoutText) {
-      setText('restoreResult', timeoutText);
-      byId('restoreResult').classList.add('nor-timeout-guidance');
+      setNorGuidance(timeoutText);
       status('eMMC 存储恢复已完成；NOR 未恢复属于正常现象，请冷启动后自行检查系统版本。', 'warning');
     } else if (result.restore_previous_pending) setText('restoreResult',
       '上次恢复的写入或重启结果尚未确认。请先确认相机已回到普通 USB 模式，再选同一份备份重新开始。');

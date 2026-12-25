@@ -23,7 +23,7 @@ const english = {
   "将通过 USB 传输所选原始固件包。请保持相机供电和连接，等待程序确认完成。": "The selected original firmware package will be transferred over USB. Keep power and connections stable until completion is confirmed.",
   "恢复已完成并验证。请检查机身版本、菜单、取景和拍照。": "Recovery completed and verified. Check the body firmware version, menu, live view and photos.",
 
-  "eMMC 存储恢复已完成并验证。\n\n如果这里显示 eMMC 已恢复、NOR 未恢复，这是正常现象：相机重启后没有返回 NOR 的读回检查结果。本次电脑端等待已结束，旧任务已解除阻塞。\n\n请冷启动相机（拔电池启动）：关闭电源，断开所有 USB 连接，取出电池，等待 1 分钟，装回电池并开机。开机后请自行在相机菜单中检查系统版本，并确认取景、菜单和拍照正常。\n\n如果冷启动后系统版本仍不正确或相机功能异常，再用同一份备份重新开始恢复。": "eMMC storage restore is complete and verified.\n\nIf this screen shows eMMC restored but NOR not restored, that is normal: the camera did not return a NOR readback check after rebooting. The computer has stopped waiting, and the previous task no longer blocks a new task.\n\nCold-start the camera (battery-out boot): turn the power off, disconnect all USB connections, remove the battery, wait 1 minute, reinsert the battery and power on. After start-up, check the system software version in the camera menu yourself, and confirm that live view, menus and photos work.\n\nIf the system version is still incorrect or the camera behaves abnormally after the cold start, start a new restore from the same backup.",
+  "eMMC 存储恢复已完成并验证。\n如果这里显示 eMMC 已恢复、NOR 未恢复，这是正常现象。\n**请冷启动相机（拔电池启动）：关闭电源，断开所有 USB，取出电池，等待 1 分钟，装回电池并开机。开机后自行在相机菜单中检查系统版本，并确认取景、菜单和拍照正常。**\n只有冷启动后系统版本仍不正确或功能异常，才用同一份备份重新恢复。": "eMMC storage restore is complete and verified.\nIf this screen shows eMMC restored but NOR not restored, that is normal.\n**Cold-start the camera (battery-out boot): turn the power off, disconnect all USB, remove the battery, wait 1 minute, reinsert the battery and power on. After start-up, check the system software version in the camera menu yourself, and confirm that live view, menus and photos work.**\nOnly if the system version is still incorrect or the camera behaves abnormally after the cold start should you start a new restore from the same backup.",
   '存储恢复已完成，正在等待启动数据重建返回；最多等待 5 分钟。': 'Storage restore is complete. Waiting for the startup data rebuild to return; the maximum wait is 5 minutes.',
   "eMMC 存储恢复已完成；NOR 未恢复属于正常现象，请冷启动后自行检查系统版本。": "eMMC storage restore is complete. NOR not restored is normal; cold-start the camera and check the system version yourself.",
   '连接稳定性测试': 'Connection stability test',
@@ -730,6 +730,7 @@ function applyLanguage(next) {
   document.querySelectorAll('[data-artwork]').forEach(image => { image.src = 'artwork/' + image.dataset.artwork + (next === 'en' ? '-en' : '') + '.png'; });
   document.getElementById('languageChooser').hidden = true;
   if (typeof window.refreshModelOptionLabels === 'function') window.refreshModelOptionLabels();
+  if (typeof window.refreshNorGuidance === 'function') window.refreshNorGuidance();
 }
 window.localization = { translate, applyLanguage, selected: () => language };
 if (language === 'en' || language === 'zh') applyLanguage(language);

@@ -11,10 +11,17 @@ const timeout = { status: 'INCOMPLETE', emmc_status: 'VERIFIED', nor_status: 'WA
 function fixture(language, result = timeout) {
   const nodes = new Map(), requests = [], stages = [];
   const node = id => {
-    if (!nodes.has(id)) nodes.set(id, { id, hidden: false, checked: true, disabled: false,
-      dataset: {}, textContent: '', className: '', classList: {
-        names: new Set(), add(name) { this.names.add(name); }, remove(name) { this.names.delete(name); },
-        contains(name) { return this.names.has(name); } }, addEventListener() {} });
+    if (!nodes.has(id)) {
+      const value = { id, hidden: false, checked: true, disabled: false,
+        dataset: {}, textContent: '', className: '', classList: {
+          names: new Set(), add(name) { this.names.add(name); }, remove(name) { this.names.delete(name); },
+          contains(name) { return this.names.has(name); } }, addEventListener() {} };
+      Object.defineProperty(value, 'innerHTML', {
+        get() { return this._html || ''; },
+        set(html) { this._html = String(html); this.textContent = this._html.replace(/<[^>]*>/g, ''); },
+      });
+      nodes.set(id, value);
+    }
     return nodes.get(id);
   };
   let progress;
@@ -48,7 +55,8 @@ function fixture(language, result = timeout) {
     '\nwindow.test = { state, startRestore, norWaitTimeoutText };', context);
   const api = context.window.test;
   Object.assign(api.state, { page: 'restore', controlVerified: true, restoreTarget: 'C:\\Backup\\snapshot' });
-  return { api, node, requests, stages, translate: context.window.localization.translate };
+  return { api, node, requests, stages, translate: context.window.localization.translate,
+    localization: context.window.localization };
 }
 (async () => {
   for (const language of ['zh', 'en']) {
@@ -62,28 +70,33 @@ function fixture(language, result = timeout) {
     assert.equal(f.node('restoreResult').classList.contains('nor-timeout-guidance'), true);
     assert.match(f.node('status').className, /warning/);
     assert.equal(f.requests.length, 2, 'timeout display sends no cleanup or device commands');
+    const html = f.node('restoreResult').innerHTML;
+    assert.match(html, /<strong>.*<\/strong>/);
+    assert.ok(!message.includes('**'), 'bold markers are rendered, not literal');
     if (language === 'en') {
       assert.match(message, /eMMC storage restore is complete and verified/);
       assert.match(message, /shows eMMC restored but NOR not restored, that is normal/);
-      assert.match(message, /did not return a NOR readback check after rebooting/);
       assert.match(message, /Cold-start the camera \(battery-out boot\)/);
       assert.match(message, /remove the battery, wait 1 minute/);
       assert.match(message, /check the system software version in the camera menu yourself/);
-      assert.match(message, /If the system version is still incorrect or the camera behaves abnormally/);
+      assert.match(message, /Only if the system version is still incorrect or the camera behaves abnormally/);
       assert.match(message, /same backup/);
+      assert.match(html, /<strong>Cold-start the camera \(battery-out boot\):.*<\/strong>/);
       assert.doesNotMatch(message, /[\u4e00-\u9fff]/);
       assert.match(f.stages[0], /maximum wait is 5 minutes/);
     } else {
       assert.match(message, /eMMC 存储恢复已完成并验证/);
       assert.match(message, /eMMC 已恢复、NOR 未恢复，这是正常现象/);
-      assert.match(message, /没有返回 NOR 的读回检查结果/);
       assert.match(message, /请冷启动相机（拔电池启动）/);
       assert.match(message, /所有 USB/);
       assert.match(message, /取出电池，等待 1 分钟/);
       assert.match(message, /自行在相机菜单中检查系统版本/);
-      assert.match(message, /如果冷启动后系统版本仍不正确或相机功能异常/);
-      assert.match(message, /旧任务已解除阻塞/);
+      assert.match(message, /只有冷启动后系统版本仍不正确或功能异常/);
+      assert.match(html, /<strong>请冷启动相机（拔电池启动）：.*<\/strong>/);
     }
+    f.localization.applyLanguage(language === 'en' ? 'zh' : 'en');
+    assert.match(f.node('restoreResult').innerHTML, /<strong>/,
+      'language switch keeps the bold paragraph markup');
     const firstJob = f.requests[1].job_dir;
     await f.api.startRestore();
     assert.notEqual(f.requests[3].job_dir, firstJob, 'starting again creates a new restore task');

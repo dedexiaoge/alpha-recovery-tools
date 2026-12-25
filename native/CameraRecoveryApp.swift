@@ -60,22 +60,24 @@ private func restoreSkippedText(_ result: [String: Any]) -> String? {
 
 private let norWaitTimeoutMessage = """
 eMMC 存储恢复已完成并验证。
-
-如果这里显示 eMMC 已恢复、NOR 未恢复，这是正常现象：相机重启后没有返回 NOR 的读回检查结果。本次电脑端等待已结束，旧任务已解除阻塞。
-
-请冷启动相机（拔电池启动）：关闭电源，断开所有 USB 连接，取出电池，等待 1 分钟，装回电池并开机。开机后请自行在相机菜单中检查系统版本，并确认取景、菜单和拍照正常。
-
-如果冷启动后系统版本仍不正确或相机功能异常，再用同一份备份重新开始恢复。
+如果这里显示 eMMC 已恢复、NOR 未恢复，这是正常现象。
+**请冷启动相机（拔电池启动）：关闭电源，断开所有 USB，取出电池，等待 1 分钟，装回电池并开机。开机后自行在相机菜单中检查系统版本，并确认取景、菜单和拍照正常。**
+只有冷启动后系统版本仍不正确或功能异常，才用同一份备份重新恢复。
 """
 
 private struct NORWaitTimeoutGuidance: View {
     let text: String
     var body: some View {
-        Text(text)
-            .foregroundStyle(.primary)
-            .fontWeight(.medium)
-            .lineSpacing(6)
-            .fixedSize(horizontal: false, vertical: true)
+        VStack(alignment: .leading, spacing: 2) {
+            ForEach(Array(text.components(separatedBy: "\n").enumerated()), id: \.offset) { _, line in
+                let isBold = line.hasPrefix("**") && line.hasSuffix("**")
+                Text(isBold ? String(line.dropFirst(2).dropLast(2)) : line)
+                    .fontWeight(isBold ? .semibold : .regular)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+        }
+        .foregroundStyle(.primary)
+        .lineSpacing(6)
     }
 }
 
@@ -115,12 +117,9 @@ private let englishText: [String: String] = [
     "恢复已完成并验证。请检查机身版本、菜单、取景和拍照。": "Recovery completed and verified. Check the body firmware version, menu, live view and photos.",
     norWaitTimeoutMessage: """
 eMMC storage restore is complete and verified.
-
-If this screen shows eMMC restored but NOR not restored, that is normal: the camera did not return a NOR readback check after rebooting. The computer has stopped waiting, and the previous task no longer blocks a new task.
-
-Cold-start the camera (battery-out boot): turn the power off, disconnect all USB connections, remove the battery, wait 1 minute, reinsert the battery and power on. After start-up, check the system software version in the camera menu yourself, and confirm that live view, menus and photos work.
-
-If the system version is still incorrect or the camera behaves abnormally after the cold start, start a new restore from the same backup.
+If this screen shows eMMC restored but NOR not restored, that is normal.
+**Cold-start the camera (battery-out boot): turn the power off, disconnect all USB, remove the battery, wait 1 minute, reinsert the battery and power on. After start-up, check the system software version in the camera menu yourself, and confirm that live view, menus and photos work.**
+Only if the system version is still incorrect or the camera behaves abnormally after the cold start should you start a new restore from the same backup.
 """,
     "存储恢复已完成，正在等待启动数据重建返回；最多等待 5 分钟。": "Storage restore is complete. Waiting for the startup data rebuild to return; the maximum wait is 5 minutes.",
 
@@ -4285,7 +4284,7 @@ private struct ContentView: View {
             let timeoutResult: [String: Any] = ["status": "INCOMPLETE", "emmc_status": "VERIFIED",
                 "nor_status": "WAIT_TIMEOUT", "nor_wait_timeout": true, "task_blocker_retired": true]
             guard restoreNORWaitTimeoutText(timeoutResult) != nil,
-                  translatedText(norWaitTimeoutMessage, language: AppLanguage.english).contains("Cold-start the camera"),
+                  translatedText(norWaitTimeoutMessage, language: AppLanguage.english).contains("**Cold-start the camera"),
                   translatedText(norWaitTimeoutMessage, language: AppLanguage.english).contains("check the system software version in the camera menu yourself"),
                   !translatedText(norWaitTimeoutMessage, language: AppLanguage.english).contains("eMMC 存储恢复已完成") else {
                 throw NSError(domain: "NORTimeoutTranslation", code: 1)
@@ -4328,9 +4327,9 @@ private struct ContentView: View {
                   timedOut.restoreNORStatus == "WAIT_TIMEOUT", timedOut.restoreTarget == sameBackup,
                   timedOut.taskMessage == norWaitTimeoutMessage,
                   timedOut.taskMessage.contains("等待 1 分钟"),
-                  timedOut.taskMessage.contains("旧任务已解除阻塞"),
+                  timedOut.taskMessage.contains("**请冷启动相机（拔电池启动）"),
                   timedOut.taskMessage.contains("请自行在相机菜单中检查系统版本"),
-                  timedOut.taskMessage.contains("如果冷启动后系统版本仍不正确或相机功能异常") else {
+                  timedOut.taskMessage.contains("只有冷启动后系统版本仍不正确或功能异常，才用同一份备份重新恢复。") else {
                 throw NSError(domain: "NORTimeoutResult", code: 1)
             }
             let previousJob = timedOut.testRestoreJob
