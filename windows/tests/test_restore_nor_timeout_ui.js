@@ -43,6 +43,8 @@ function fixture(language, result = timeout) {
   });
   vm.runInContext(i18n, context);
   vm.runInContext(renderer.slice(0, renderer.indexOf('function bind(')) +
+    '\nfunction storageModelSupported(){return true} function cxd90045StorageModel(){return false}' +
+    '\nfunction connectionCameraModel(){return "ILCE-7M4"} function usbRecovery(){return false}' +
     '\nwindow.test = { state, startRestore, norWaitTimeoutText };', context);
   const api = context.window.test;
   Object.assign(api.state, { page: 'restore', controlVerified: true, restoreTarget: 'C:\\Backup\\snapshot' });
@@ -61,31 +63,26 @@ function fixture(language, result = timeout) {
     assert.match(f.node('status').className, /warning/);
     assert.equal(f.requests.length, 2, 'timeout display sends no cleanup or device commands');
     if (language === 'en') {
-      assert.match(message, /Part 1: Storage restore is complete and verified/);
-      assert.match(message, /result remains unconfirmed/);
-      assert.match(message, /check its functions and body firmware version/);
-      assert.match(message, /the recovery was successful/);
-      assert.match(message, /If the functions or body firmware version are not correct/);
-      assert.match(message, /\n\nTurn the camera on/);
-      assert.match(message, /Disconnect all USB/);
-      assert.match(message, /remove the battery, and wait 1 minute/);
-      assert.match(message, /immediately click/);
-      assert.match(message, /same backup selected/);
-      assert.match(message, /backup and the logs from this attempt have been retained/);
+      assert.match(message, /eMMC storage restore is complete and verified/);
+      assert.match(message, /shows eMMC restored but NOR not restored, that is normal/);
+      assert.match(message, /did not return a NOR readback check after rebooting/);
+      assert.match(message, /Cold-start the camera \(battery-out boot\)/);
+      assert.match(message, /remove the battery, wait 1 minute/);
+      assert.match(message, /check the system software version in the camera menu yourself/);
+      assert.match(message, /If the system version is still incorrect or the camera behaves abnormally/);
+      assert.match(message, /same backup/);
       assert.doesNotMatch(message, /[\u4e00-\u9fff]/);
       assert.match(f.stages[0], /maximum wait is 5 minutes/);
     } else {
-      assert.match(message, /第一部分：存储恢复已完成并验证/);
-      assert.match(message, /结果尚未确认/);
-      assert.match(message, /请开机检查相机功能和机身版本/);
-      assert.match(message, /就表示恢复成功/);
-      assert.match(message, /如果功能或机身版本不正常/);
-      assert.match(message, /\n\n请开机检查/);
+      assert.match(message, /eMMC 存储恢复已完成并验证/);
+      assert.match(message, /eMMC 已恢复、NOR 未恢复，这是正常现象/);
+      assert.match(message, /没有返回 NOR 的读回检查结果/);
+      assert.match(message, /请冷启动相机（拔电池启动）/);
       assert.match(message, /所有 USB/);
       assert.match(message, /取出电池，等待 1 分钟/);
-      assert.match(message, /立即点击/);
+      assert.match(message, /自行在相机菜单中检查系统版本/);
+      assert.match(message, /如果冷启动后系统版本仍不正确或相机功能异常/);
       assert.match(message, /旧任务已解除阻塞/);
-      assert.match(message, /备份和本次日志均已保留/);
     }
     const firstJob = f.requests[1].job_dir;
     await f.api.startRestore();
@@ -97,6 +94,19 @@ function fixture(language, result = timeout) {
       assert.equal(f.api.norWaitTimeoutText(missing), null, 'no partial-success claim without ' + key);
     }
   }
+  for (const norStatus of ['INCOMPLETE', 'UNKNOWN', 'NOT_STARTED']) {
+    const norResult = { status: norStatus === 'UNKNOWN' ? 'UNKNOWN_AFTER_WRITE' : 'INCOMPLETE',
+      emmc_status: 'VERIFIED', nor_status: norStatus, success_with_skips: true,
+      skipped_regions: [{ name: 'cp-nor' }] };
+    const f = fixture('en', norResult);
+    assert.ok(f.api.norWaitTimeoutText(norResult), 'cold-start guidance for NOR ' + norStatus);
+    await f.api.startRestore();
+    assert.match(f.node('restoreResult').textContent, /eMMC storage restore is complete and verified/);
+    assert.equal(f.node('restoreResult').classList.contains('nor-timeout-guidance'), true);
+    assert.match(f.node('status').className, /warning/);
+    assert.equal(f.api.state.restoreFailure, true);
+  }
+  assert.equal(fixture('en').api.norWaitTimeoutText({ ...timeout, emmc_status: 'INCOMPLETE' }), null);
   const failed = fixture('en', { status: 'INCOMPLETE', summary: 'unrelated error' });
   await failed.api.startRestore();
   assert.doesNotMatch(failed.node('restoreResult').textContent, /Part 1|previous task no longer blocks/);
@@ -107,6 +117,6 @@ function fixture(language, result = timeout) {
   assert.equal(success.node('restoreResult').classList.contains('nor-timeout-guidance'), false);
   assert.equal(failed.node('restoreResult').classList.contains('nor-timeout-guidance'), false);
   const css = fs.readFileSync(path.join(__dirname, '../app/style.css'), 'utf8');
-  assert.match(css, /#restoreResult\.nor-timeout-guidance\{color:#b91c1c;font-weight:600;line-height:1\.8/);
+  assert.match(css, /#restoreResult\.nor-timeout-guidance\{color:#1f2937;font-weight:500;line-height:1\.8/);
   console.log('NOR timeout UI: bilingual guidance, strict qualification, target retained, new-task restart, ordinary failure and success passed');
 })().catch(error => { console.error(error); process.exitCode = 1; });

@@ -46,8 +46,8 @@ main{display:flex;flex-direction:column;overflow:hidden;min-height:0}.page.activ
 .card .result.stability-warning{color:#805900;font-weight:600}
 .card .result.stability-error{color:#a13e31;font-weight:600}
 
-/* NOR host-wait timeout guidance only; normal success keeps its existing style. */
-.card #restoreResult.nor-timeout-guidance{color:#b91c1c;font-weight:600;line-height:1.8;white-space:pre-wrap}
+/* eMMC verified / NOR readback unconfirmed cold-start guidance; normal success keeps its style. */
+.card #restoreResult.nor-timeout-guidance{color:#1f2937;font-weight:500;line-height:1.8;white-space:pre-wrap}
 
 .camera-model-bar{display:flex;flex-wrap:wrap;align-items:center;gap:12px;margin:0 0 14px}.camera-model-bar span{color:#64748b;font-size:13px}
 

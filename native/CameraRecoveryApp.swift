@@ -59,38 +59,35 @@ private func restoreSkippedText(_ result: [String: Any]) -> String? {
 }
 
 private let norWaitTimeoutMessage = """
-第一部分：存储恢复已完成并验证。
-启动数据重建（NOR）未在 5 分钟内返回确认，结果尚未确认。本次电脑端等待已结束，旧任务已解除阻塞。
+eMMC 存储恢复已完成并验证。
 
-请开机检查相机功能和机身版本。如果功能恢复、机身版本正常，就表示恢复成功。
+如果这里显示 eMMC 已恢复、NOR 未恢复，这是正常现象：相机重启后没有返回 NOR 的读回检查结果。本次电脑端等待已结束，旧任务已解除阻塞。
 
-如果功能或机身版本不正常，请按以下步骤重新开始：
-1. 将相机电源拨到 OFF。
-2. 断开相机的所有 USB 连接及其他外部供电，取出电池，等待 1 分钟。
-3. 装回电池，在关机状态下接好 Multi 插头、USB 1（RP2040）和 USB 2（DATA）。
-4. 将相机电源拨到 ON，立即点击“检查连接”。
-5. 进入“恢复已保存状态”，保留所选的同一份备份，点击“从所选备份重新开始”。
+请冷启动相机（拔电池启动）：关闭电源，断开所有 USB 连接，取出电池，等待 1 分钟，装回电池并开机。开机后请自行在相机菜单中检查系统版本，并确认取景、菜单和拍照正常。
 
-备份和本次日志均已保留。
-新任务会重新比较当前内容，只处理仍与备份不同的部分。
+如果冷启动后系统版本仍不正确或相机功能异常，再用同一份备份重新开始恢复。
 """
 
 private struct NORWaitTimeoutGuidance: View {
     let text: String
     var body: some View {
         Text(text)
-            .foregroundStyle(.red)
-            .fontWeight(.semibold)
+            .foregroundStyle(.primary)
+            .fontWeight(.medium)
             .lineSpacing(6)
             .fixedSize(horizontal: false, vertical: true)
     }
 }
 
 private func restoreNORWaitTimeoutText(_ result: [String: Any]) -> String? {
-    guard result["nor_wait_timeout"] as? Bool == true,
-          result["emmc_status"] as? String == "VERIFIED",
-          result["nor_status"] as? String == "WAIT_TIMEOUT",
-          result["task_blocker_retired"] as? Bool == true else { return nil }
+    guard result["emmc_status"] as? String == "VERIFIED" else { return nil }
+    let norStatus = result["nor_status"] as? String ?? ""
+    if norStatus == "WAIT_TIMEOUT" {
+        guard result["nor_wait_timeout"] as? Bool == true,
+              result["task_blocker_retired"] as? Bool == true else { return nil }
+    } else if !["INCOMPLETE", "UNKNOWN", "NOT_STARTED"].contains(norStatus) {
+        return nil
+    }
     return norWaitTimeoutMessage
 }
 
@@ -117,20 +114,13 @@ private let englishText: [String: String] = [
     "将通过 USB 传输所选原始固件包。请保持相机供电和连接，等待程序确认完成。": "The selected original firmware package will be transferred over USB. Keep power and connections stable until completion is confirmed.",
     "恢复已完成并验证。请检查机身版本、菜单、取景和拍照。": "Recovery completed and verified. Check the body firmware version, menu, live view and photos.",
     norWaitTimeoutMessage: """
-Part 1: Storage restore is complete and verified.
-The startup data rebuild (NOR) did not return confirmation within 5 minutes. Its result remains unconfirmed. The computer has stopped waiting, and the previous task no longer blocks a new task.
+eMMC storage restore is complete and verified.
 
-Turn the camera on and check its functions and body firmware version. If the functions have recovered and the body firmware version is correct, the recovery was successful.
+If this screen shows eMMC restored but NOR not restored, that is normal: the camera did not return a NOR readback check after rebooting. The computer has stopped waiting, and the previous task no longer blocks a new task.
 
-If the functions or body firmware version are not correct, follow these steps to start again:
-1. Set the camera power switch to OFF.
-2. Disconnect all USB connections and other external power from the camera, remove the battery, and wait 1 minute.
-3. Reinsert the battery. With the camera off, connect the Multi plug, USB 1 (RP2040), and USB 2 (DATA).
-4. Set the camera power switch to ON, then immediately click “Check connection”.
-5. Open “Restore saved state”, keep the same backup selected, and click “Start again from selected backup”.
+Cold-start the camera (battery-out boot): turn the power off, disconnect all USB connections, remove the battery, wait 1 minute, reinsert the battery and power on. After start-up, check the system software version in the camera menu yourself, and confirm that live view, menus and photos work.
 
-Your backup and the logs from this attempt have been retained.
-The new task compares the current contents and handles only the remaining differences from the backup.
+If the system version is still incorrect or the camera behaves abnormally after the cold start, start a new restore from the same backup.
 """,
     "存储恢复已完成，正在等待启动数据重建返回；最多等待 5 分钟。": "Storage restore is complete. Waiting for the startup data rebuild to return; the maximum wait is 5 minutes.",
 
@@ -4295,9 +4285,9 @@ private struct ContentView: View {
             let timeoutResult: [String: Any] = ["status": "INCOMPLETE", "emmc_status": "VERIFIED",
                 "nor_status": "WAIT_TIMEOUT", "nor_wait_timeout": true, "task_blocker_retired": true]
             guard restoreNORWaitTimeoutText(timeoutResult) != nil,
-                  translatedText(norWaitTimeoutMessage, language: AppLanguage.english).contains("wait 1 minute"),
-                  translatedText(norWaitTimeoutMessage, language: AppLanguage.english).contains("immediately click"),
-                  !translatedText(norWaitTimeoutMessage, language: AppLanguage.english).contains("第一部分") else {
+                  translatedText(norWaitTimeoutMessage, language: AppLanguage.english).contains("Cold-start the camera"),
+                  translatedText(norWaitTimeoutMessage, language: AppLanguage.english).contains("check the system software version in the camera menu yourself"),
+                  !translatedText(norWaitTimeoutMessage, language: AppLanguage.english).contains("eMMC 存储恢复已完成") else {
                 throw NSError(domain: "NORTimeoutTranslation", code: 1)
             }
             for key in ["emmc_status", "nor_status", "nor_wait_timeout", "task_blocker_retired"] {
@@ -4306,6 +4296,20 @@ private struct ContentView: View {
                 guard restoreNORWaitTimeoutText(incomplete) == nil else {
                     throw NSError(domain: "NORTimeoutQualification", code: 1)
                 }
+            }
+            for norStatus in ["INCOMPLETE", "UNKNOWN", "NOT_STARTED"] {
+                var norIncomplete = timeoutResult
+                norIncomplete["nor_status"] = norStatus
+                norIncomplete.removeValue(forKey: "nor_wait_timeout")
+                norIncomplete.removeValue(forKey: "task_blocker_retired")
+                guard restoreNORWaitTimeoutText(norIncomplete) != nil else {
+                    throw NSError(domain: "NORIncompleteGuidance", code: 1)
+                }
+            }
+            var norVerified = timeoutResult
+            norVerified["nor_status"] = "VERIFIED"
+            guard restoreNORWaitTimeoutText(norVerified) == nil else {
+                throw NSError(domain: "NORVerifiedGuidance", code: 1)
             }
             setenv("CAMERA_RECOVERY_FAKE_SCENARIO", "restore_nor_timeout", 1)
             let timedOut = RecoveryModel()
@@ -4325,8 +4329,8 @@ private struct ContentView: View {
                   timedOut.taskMessage == norWaitTimeoutMessage,
                   timedOut.taskMessage.contains("等待 1 分钟"),
                   timedOut.taskMessage.contains("旧任务已解除阻塞"),
-                  timedOut.taskMessage.contains("请开机检查相机功能和机身版本"),
-                  timedOut.taskMessage.contains("如果功能或机身版本不正常") else {
+                  timedOut.taskMessage.contains("请自行在相机菜单中检查系统版本"),
+                  timedOut.taskMessage.contains("如果冷启动后系统版本仍不正确或相机功能异常") else {
                 throw NSError(domain: "NORTimeoutResult", code: 1)
             }
             let previousJob = timedOut.testRestoreJob

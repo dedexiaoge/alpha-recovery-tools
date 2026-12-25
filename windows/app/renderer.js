@@ -319,9 +319,11 @@ async function stockOutcome(kind) {
   }
 }
 function norWaitTimeoutText(result) {
-  if (result?.nor_wait_timeout !== true || result.emmc_status !== 'VERIFIED' ||
-      result.nor_status !== 'WAIT_TIMEOUT' || result.task_blocker_retired !== true) return null;
-  return '第一部分：存储恢复已完成并验证。\n启动数据重建（NOR）未在 5 分钟内返回确认，结果尚未确认。本次电脑端等待已结束，旧任务已解除阻塞。\n\n请开机检查相机功能和机身版本。如果功能恢复、机身版本正常，就表示恢复成功。\n\n如果功能或机身版本不正常，请按以下步骤重新开始：\n1. 将相机电源拨到 OFF。\n2. 断开相机的所有 USB 连接及其他外部供电，取出电池，等待 1 分钟。\n3. 装回电池，在关机状态下接好 Multi 插头、USB 1（RP2040）和 USB 2（DATA）。\n4. 将相机电源拨到 ON，立即点击“检查连接”。\n5. 进入“恢复已保存状态”，保留所选的同一份备份，点击“从所选备份重新开始”。\n\n备份和本次日志均已保留。\n新任务会重新比较当前内容，只处理仍与备份不同的部分。';
+  if (result?.emmc_status !== 'VERIFIED') return null;
+  if (result.nor_status === 'WAIT_TIMEOUT') {
+    if (result.nor_wait_timeout !== true || result.task_blocker_retired !== true) return null;
+  } else if (!['INCOMPLETE', 'UNKNOWN', 'NOT_STARTED'].includes(result.nor_status)) return null;
+  return "eMMC 存储恢复已完成并验证。\n\n如果这里显示 eMMC 已恢复、NOR 未恢复，这是正常现象：相机重启后没有返回 NOR 的读回检查结果。本次电脑端等待已结束，旧任务已解除阻塞。\n\n请冷启动相机（拔电池启动）：关闭电源，断开所有 USB 连接，取出电池，等待 1 分钟，装回电池并开机。开机后请自行在相机菜单中检查系统版本，并确认取景、菜单和拍照正常。\n\n如果冷启动后系统版本仍不正确或相机功能异常，再用同一份备份重新开始恢复。";
 }
 
 async function startRestore() {
@@ -365,7 +367,7 @@ async function startRestore() {
     if (timeoutText) {
       setText('restoreResult', timeoutText);
       byId('restoreResult').classList.add('nor-timeout-guidance');
-      status('存储恢复已完成；启动数据重建结果尚未确认。', 'warning');
+      status('eMMC 存储恢复已完成；NOR 未恢复属于正常现象，请冷启动后自行检查系统版本。', 'warning');
     } else if (result.restore_previous_pending) setText('restoreResult',
       '上次恢复的写入或重启结果尚未确认。请先确认相机已回到普通 USB 模式，再选同一份备份重新开始。');
     else if (result.emmc_status === 'VERIFIED' && result.nor_status === 'NOT_STARTED') {
