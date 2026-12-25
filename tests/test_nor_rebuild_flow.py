@@ -84,14 +84,165 @@ class NativeAppFlow(unittest.TestCase):
         self.assertTrue(json.loads((self.folder/'cleanup-receipt.json').read_text())['cleanup_completed'])
         return {'normal_mode_status':'READY','current_mode':'MSC','reboot_sent':True}
 
-    def run_flow(self, *, apply=None):
+    def run_flow(self, *, apply=None, emmc_verified_proof=None):
         with patch.object(flow,'_capture_identity',return_value=([],self.sector0)), \
              patch.object(flow.tx,'prepare',self.prepare), \
              patch.object(flow.tx,'apply',apply or self.apply):
             return flow.run_job(self.fx.job_path,{'inputs':{}},backend=self.backend,
                                 receipt_path=self.receipt,normal_probe=self.normal_probe,
                                 normal_return=self.normal_return,sleep=self.sleep,
-                                monotonic=lambda:self.now)
+                                monotonic=lambda:self.now, emmc_verified_proof=emmc_verified_proof)
+
+    def verified_emmc_proof(self):
+        flow.tx.durable_json(self.root/'task.json', {'kind':'scoped_restore', 'inputs':{}})
+        stage = self.root/'scoped-stage'
+        stage.mkdir(exist_ok=True)
+        flow.tx.durable_json(stage/'manifest.json', {'schema':'write-transaction-v1'})
+        flow.tx.durable_json(stage/'journal.json', {'status':'VERIFIED', 'inflight':None,
+                                                  'write_may_have_occurred':True})
+        # Retired tasks must not reappear through either historical journal scan.
+        flow.tx.durable_json(self.root/'read-session-exit.json', {'status':'UNKNOWN'})
+        return card_connection.record_nor_emmc_verified(self.root)
+
+    def test_verified_emmc_timeout_retires_only_host_wait_and_all_own_blockers(self):
+        proof = self.verified_emmc_proof()
+        preserved = {p:p.read_bytes() for p in (self.fx.p1_source, self.fx.p2_source,
+                                               self.fx.p8_source, self.fx.job_path)}
+        self.normal_probe = lambda: None
+        result = self.run_flow(emmc_verified_proof=proof)
+        self.assertEqual(self.now, 300)
+        self.assertEqual(result['status'], 'WAIT_TIMEOUT')
+        self.assertTrue(result['writer_may_be_active'])
+        self.assertEqual(result['entry']['status'], 'REBOOT_ACKNOWLEDGED')
+        self.assertEqual(self.events, [('apply','install-transaction')])
+        self.assertEqual(self.apply_count, 1)
+        self.assertFalse((self.folder/'after-job').exists())
+        self.assertFalse((self.folder/'cleanup-transaction').exists())
+        before = json.loads((self.root/'nor-wait-before-timeout.json').read_text())
+        self.assertEqual(before['status'], 'WAITING_FOR_NATIVE_NORMAL_RETURN')
+        self.assertTrue(before['writer_may_be_active'])
+        for path, content in preserved.items():
+            self.assertEqual(path.read_bytes(), content)
+        other = self.root/'other'
+        other.mkdir()
+        flow.tx.durable_json(other/'task.json', {'kind':'scoped_restore'})
+        flow.tx.durable_json(other/'nor-flow.json', {'writer_may_be_active':True, 'status':'WAITING_FOR_NATIVE_NORMAL_RETURN'})
+        flow.tx.durable_json(other/'read-session-exit.json', {'status':'UNKNOWN'})
+        registry = self.root/'registry.json'
+        flow.tx.durable_json(registry, {'jobs':[str(self.root),str(other)]})
+        with patch.object(card_connection,'TASK_ROOT',self.root/'unused'), \
+             patch.object(card_connection,'TASK_REGISTRY',registry):
+            self.assertTrue(card_connection.native_wait_timeout_retired(self.root))
+            self.assertEqual([x['job_dir'] for x in card_connection.native_writer_blockers()], [str(other)])
+            self.assertEqual([x['job_dir'] for x in card_connection._blocking_tasks(self.root/'unused')], [str(other)])
+            self.assertEqual([x['job_dir'] for x in card_connection.pending_restore_outcomes(self.root/'new')], [str(other)])
+            # Removing the other active job makes every gate clear for a fresh task.
+            flow.tx.durable_json(registry, {'jobs':[str(self.root)]})
+            self.assertEqual(card_connection.native_writer_blockers(), [])
+            self.assertEqual(card_connection._blocking_tasks(self.root/'unused'), [])
+            self.assertEqual(card_connection.pending_restore_outcomes(self.root/'new'), [])
+        (self.root/'nor-admission.json').write_text(json.dumps({'supported':True}))
+        with patch.object(flow,'run_job',side_effect=AssertionError('writer replay')):
+            repeated=flow.finish(self.root,{}, {'status':'VERIFIED'},backend=self.backend)
+        self.assertEqual(repeated['nor_status'],'WAIT_TIMEOUT')
+        self.assertEqual(repeated['status'],'INCOMPLETE')
+        self.assertTrue(repeated['normal_return_handled'])
+        self.assertTrue(repeated['task_blocker_retired'])
+        self.assertFalse(repeated['reboot_sent'])
+
+    def test_fresh_zero_difference_restore_can_run_nor_timeout_and_retire(self):
+        target=self.root/'target'
+        target.mkdir()
+        flow.tx.durable_json(target/'verified.json', {'target':'verified'})
+        current=self.root/'current-snapshot'
+        current.mkdir()
+        flow.tx.durable_json(current/'verified.json', {'current':'verified'})
+        task={'kind':'scoped_restore','inputs':{'target_snapshot':str(target)}}
+        flow.tx.durable_json(self.root/'task.json',task)
+        flow.tx.durable_json(self.root/'already-target.json', {
+            'schema':'restore-already-target-v1',
+            'current_verified_sha256':flow.tx.digest(current/'verified.json'),
+            'target_verified_sha256':flow.tx.digest(target/'verified.json')})
+        proof=card_connection.record_nor_emmc_verified(self.root)
+        self.assertFalse((self.root/'scoped-stage').exists())
+        self.normal_probe=lambda:None
+        self.assertEqual(self.run_flow(emmc_verified_proof=proof)['status'],'WAIT_TIMEOUT')
+        self.assertEqual(self.apply_count,1)
+        (self.root/'nor-admission.json').write_text(json.dumps({'supported':True}))
+        backend=Backend(transport_factory=lambda:self.fail('timeout finalizer opened USB'))
+        result=backend._finish_restore(self.root, task, {'status':'VERIFIED'})
+        self.assertEqual((result['status'],result['emmc_status'],result['nor_status']),
+                         ('INCOMPLETE','VERIFIED','WAIT_TIMEOUT'))
+        self.assertTrue(result['nor_wait_timeout'])
+        self.assertTrue(result['task_blocker_retired'])
+        self.assertTrue(result['normal_return_handled'])
+        self.assertFalse(result['reboot_sent'])
+        self.assertTrue(card_connection.native_wait_timeout_retired(self.root))
+        # Moving/deleting an external backup never resurrects a retired task.
+        (target/'verified.json').unlink()
+        self.assertTrue(card_connection.native_wait_timeout_retired(self.root))
+        # A changed internal zero-difference source cannot reuse the release marker.
+        flow.tx.durable_json(current/'verified.json', {'current':'changed'})
+        self.assertFalse(card_connection.native_wait_timeout_retired(self.root))
+
+    def test_transient_timeout_result_failure_cannot_reactivate_retired_task(self):
+        proof=self.verified_emmc_proof()
+        self.normal_probe=lambda:None
+        self.run_flow(emmc_verified_proof=proof)
+        (self.root/'nor-admission.json').write_text(json.dumps({'supported':True}))
+        protected=[self.receipt,self.root/'task-blocker-retirement.json',self.root/'nor-wait-timeout.json']
+        before={path:path.read_bytes() for path in protected}
+        with patch.object(flow,'_timeout_result',side_effect=OSError('transient receipt read failure')):
+            result=flow.finish(self.root,{}, {'status':'VERIFIED'},backend=self.backend)
+        self.assertEqual(result['nor_status'],'UNKNOWN')
+        self.assertTrue(result['normal_return_handled'])
+        self.assertFalse(result['reboot_sent'])
+        for path, data in before.items():
+            self.assertEqual(path.read_bytes(),data)
+        self.assertTrue((self.root/'nor-wait-timeout-error.json').exists())
+        self.assertTrue(card_connection.native_wait_timeout_retired(self.root))
+        self.assertFalse(any(x[0]=='normal_return' for x in self.events))
+
+    def test_return_at_deadline_takes_normal_success_path(self):
+        proof = self.verified_emmc_proof()
+        original = self.normal_probe
+        def delayed():
+            if self.now < 300: return None
+            self.normal_count = 2
+            return original()
+        self.normal_probe=delayed
+        result=self.run_flow(emmc_verified_proof=proof)
+        self.assertEqual(result['status'],'COMPLETE')
+        self.assertEqual(result['normal_usb']['elapsed_seconds'],300)
+        self.assertFalse((self.root/'task-blocker-retirement.json').exists())
+        self.assertEqual(self.apply_count,2)
+
+    def test_unverified_direct_trial_has_no_restore_timeout_policy(self):
+        original = self.normal_probe
+        def delayed():
+            if self.now < 301: return None
+            self.normal_count = 2
+            return original()
+        self.normal_probe=delayed
+        self.assertEqual(self.run_flow()['status'],'COMPLETE')
+        self.assertFalse((self.root/'task-blocker-retirement.json').exists())
+        flow.tx.durable_json(self.root/'task.json', {'kind':'scoped_restore'})
+        (self.root/'scoped-stage').mkdir()
+        flow.tx.durable_json(self.root/'scoped-stage/journal.json', {'status':'PARTIAL'})
+        with self.assertRaisesRegex(ValueError,'verified eMMC'):
+            card_connection.record_nor_emmc_verified(self.root)
+
+    def test_retirement_write_failure_is_not_reported_as_released(self):
+        proof=self.verified_emmc_proof()
+        self.normal_probe=lambda:None
+        with patch.object(card_connection,'durable_json',side_effect=OSError('disk full')):
+            with self.assertRaisesRegex(OSError,'disk full'):
+                self.run_flow(emmc_verified_proof=proof)
+        self.assertFalse(card_connection.native_wait_timeout_retired(self.root))
+        self.assertFalse(any(x[0]=='normal_return' for x in self.events))
+        with patch.object(card_connection,'TASK_REGISTRY',self.root/'none'):
+            self.assertEqual(len(card_connection.native_writer_blockers(
+                task_root=self.root/'unused',extra_jobs=[self.root])),1)
 
     def test_windows_legacy_no_write_does_not_block_fastboot(self):
         directory = self.folder / 'install-transaction'

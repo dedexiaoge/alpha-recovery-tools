@@ -22,23 +22,11 @@ UF2_RELATIVE = Path("ILCE-7M4-RE/tools/uart_boot/build/uart_boot.ino.uf2")
 UF2_SHA256 = "f486230d8e527b5791cef127b823640f8cf011986918c92f23bd56575dd86bfe"
 UF2_FAMILY_RP2040 = 0xE48BFF56
 KNOWN_PINGS = (b"uart_boot 1", b"uart_boot 2")
+M3_UF2_RELATIVE = Path("recovery_tool/stock_assets/m3-usb/bridge-pp16.uf2")
+M3_UF2_SHA256 = "38927ef1e02b73bd7e5e4df048f87624b8c837c762bb4b85bafdbcb5599944f6"
+M3_PINGS = (b"zve10_uart_pp 16",)
 
-# A7R3 push-pull bridge (Multi-port build), from a7r3-toolkit.
-A7R3_UF2_RELATIVE = Path("ILCE-7RM3-RE/pico/zve10_pico_pp_reset.uf2")
-A7R3_UF2_SHA256 = "38927ef1e02b73bd7e5e4df048f87624b8c837c762bb4b85bafdbcb5599944f6"
-A7R3_KNOWN_PINGS = (b"zve10_uart_pp 16", b"zve10_uart_od 15")
-
-
-def _uf2_relative(camera_model: str) -> Path:
-    return A7R3_UF2_RELATIVE if camera_model == "ILCE-7RM3" else UF2_RELATIVE
-
-
-def _uf2_sha256(camera_model: str) -> str:
-    return A7R3_UF2_SHA256 if camera_model == "ILCE-7RM3" else UF2_SHA256
-
-
-def _known_pings(camera_model: str) -> tuple[bytes, ...]:
-    return A7R3_KNOWN_PINGS if camera_model == "ILCE-7RM3" else KNOWN_PINGS
+M3_LIKE_MODELS = ("ILCE-7M3", "ILCE-7RM3")
 
 
 class BoardInstallError(RuntimeError):
@@ -46,17 +34,22 @@ class BoardInstallError(RuntimeError):
 
 
 def default_uf2(camera_model: str = "ILCE-7M4") -> Path:
-    return Path(__file__).resolve().parent.parent / _uf2_relative(camera_model)
+    relative = M3_UF2_RELATIVE if camera_model in M3_LIKE_MODELS else UF2_RELATIVE
+    return Path(__file__).resolve().parent.parent / relative
 
 
-def validate_uf2(path: Path, camera_model: str = "ILCE-7M4") -> dict:
+def expected_pings(camera_model: str = "ILCE-7M4") -> tuple[bytes, ...]:
+    return M3_PINGS if camera_model in M3_LIKE_MODELS else KNOWN_PINGS
+
+
+def validate_uf2(path: Path, *, camera_model: str = "ILCE-7M4") -> dict:
     """Validate the entire pinned binary before any RP2040 write."""
-    expected_sha = _uf2_sha256(camera_model)
     path = path.expanduser().resolve()
     data = path.read_bytes()
     digest = hashlib.sha256(data).hexdigest()
-    if digest != expected_sha:
-        raise BoardInstallError(f"UF2 SHA-256 differs from the reviewed build: {digest}")
+    expected = M3_UF2_SHA256 if camera_model in M3_LIKE_MODELS else UF2_SHA256
+    if digest != expected:
+        raise BoardInstallError(f"UF2 SHA-256 differs from the reviewed {camera_model} adapter build: {digest}")
     if not data or len(data) % 512:
         raise BoardInstallError("UF2 size is invalid")
     count = len(data) // 512
@@ -143,14 +136,15 @@ def _ports() -> list[str]:
 def _ping(port: str, camera_model: str = "ILCE-7M4") -> bytes:
     from .bridge import Bridge
     with Bridge(port) as bridge:
-        return bridge.ping_a7r3() if camera_model == "ILCE-7RM3" else bridge.ping()
+        bridge.send(1)
+        return bridge.ack()
 
 
 def inspect(*, volume: Path | None = None, port: str | None = None,
             camera_model: str = "ILCE-7M4") -> dict:
     """Discover without sending commands or writing the board."""
-    result = {"uf2": validate_uf2(default_uf2(camera_model), camera_model),
-              "bootsel": bootsel_volumes(volume)}
+    result = {"uf2": validate_uf2(default_uf2(camera_model), camera_model=camera_model),
+              "camera_model": camera_model, "bootsel": bootsel_volumes(volume)}
     try:
         result["ports"] = [port] if port else _ports()
     except (ImportError, RuntimeError) as exc:
@@ -173,11 +167,9 @@ def install(*, uf2: Path | None = None, volume: Path | None = None,
             port: str | None = None, evidence_dir: Path | None = None,
             wait_seconds: float = 30, camera_model: str = "ILCE-7M4") -> dict:
     """Explicitly install only on a confirmed BOOTSEL volume; PING proves success."""
-    pings = _known_pings(camera_model)
     evidence = {"started_utc": datetime.now(timezone.utc).isoformat(),
-                "camera_model": camera_model,
-                "uf2": validate_uf2(uf2 or default_uf2(camera_model), camera_model),
-                "events": []}
+                "uf2": validate_uf2(uf2 or default_uf2(camera_model), camera_model=camera_model),
+                "camera_model": camera_model, "events": []}
     evidence_dir = evidence_dir or Path.cwd() / "tasks" / "board-install-evidence"
 
     def finish(status: str, error: str | None = None) -> dict:
@@ -200,19 +192,18 @@ def install(*, uf2: Path | None = None, volume: Path | None = None,
                 evidence["events"].append({"ping_port": ports[0], "result": "failed", "detail": str(exc)})
             else:
                 evidence["events"].append({"ping_port": ports[0], "response": version.decode("ascii", "replace")})
-                if version in pings:
+                if version in expected_pings(camera_model):
                     return finish("already_installed")
         volumes = bootsel_volumes(volume)
         evidence["bootsel"] = volumes
         if len(volumes) != 1:
             raise BoardInstallError(f"Expected one confirmed RP2040 BOOTSEL volume; found {len(volumes)}")
-        destination_name = "A7R3.UF2" if camera_model == "ILCE-7RM3" else "A7M4.UF2"
-        destination = Path(volumes[0]["volume"]) / destination_name
+        destination = Path(volumes[0]["volume"]) / "CAMERA.UF2"
         source = Path(evidence["uf2"]["path"])
         # A single raw write avoids macOS cp copying extended attributes to USB MSC.
         # Read the same bytes validated above immediately before writing.
         data = source.read_bytes()
-        if hashlib.sha256(data).hexdigest() != _uf2_sha256(camera_model):
+        if hashlib.sha256(data).hexdigest() != evidence["uf2"]["sha256"]:
             raise BoardInstallError("UF2 changed after validation")
         evidence["events"].append({"write_started_utc": datetime.now(timezone.utc).isoformat(),
                                    "destination": str(destination), "bytes": len(data)})
@@ -240,7 +231,7 @@ def install(*, uf2: Path | None = None, volume: Path | None = None,
                     last_error = str(exc)
                 else:
                     evidence["events"].append({"ping_port": current[0], "response": version.decode("ascii", "replace")})
-                    if version in pings:
+                    if version in expected_pings(camera_model):
                         return finish("installed_and_verified")
                     last_error = f"Unexpected PING response: {version!r}"
             time.sleep(0.25)

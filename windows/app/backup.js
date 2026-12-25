@@ -90,6 +90,7 @@ async function verifyBackupArchive() {
 }
 
 async function startBackup() {
+  if (!storageModelSupported()) return setText('backupResult', '此机型暂不支持全量备份或从备份恢复。');
   if (state.attachOnly && state.connection?.mode !== 'fastboot') return;
   if (!byId('backupPower').checked || !byId('backupSpace').checked)
     return setText('backupResult', '请确认供电和保存空间。');
@@ -104,9 +105,9 @@ async function startBackup() {
   }
   if (!state.backupJob) {
     const job = newJob('full_backup', state.backupParent);
-    const inputs = { camera_model: connectionCameraModel() };
-    if (connectionCameraModel() === 'ILCE-7RM3' && state.boot0) inputs.boot0 = state.boot0;
-    const prepared = await run({ action: 'prepare', kind: 'full_backup', inputs, output_dir: job }, 'backupResult');
+    const backupInputs = { camera_model: connectionCameraModel() };
+    if (connectionCameraModel() === 'ILCE-7RM3' && state.boot0) backupInputs.boot0 = state.boot0;
+    const prepared = await run({ action: 'prepare', kind: 'full_backup', inputs: backupInputs, output_dir: job }, 'backupResult');
     if (!prepared || prepared.status !== 'READY') return;
     state.backupJob = job;
     setText('recentBackup', '最近任务目录：' + job);

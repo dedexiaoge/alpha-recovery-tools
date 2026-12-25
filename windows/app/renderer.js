@@ -26,7 +26,7 @@ function page(name) {
   for (const item of document.querySelectorAll('.page')) item.classList.toggle('active', item.id === name);
   for (const item of document.querySelectorAll('.nav')) item.classList.toggle('active', item.dataset.page === name);
   setText('pageTitle', { board: '准备 Multi 转接头', prepareCamera: '准备相机', connection: '检查连接',
-    stock: '从 SD 卡恢复原厂', backup: '备份相机', restore: '恢复已保存状态' }[name]);
+    stock: '无备份恢复', backup: '备份相机', restore: '恢复已保存状态' }[name]);
 }
 function status(message, kind = '') {
   setText('statusText', message);
@@ -70,8 +70,10 @@ async function refreshLogs() {
 }
 
 async function run(request, resultId) {
+  if (usbRecovery() && resultId === 'stockResult') resultId = 'usbRecoveryResult';
   if (state.busy) return null;
   state.busy = true;
+  byId('sdModel').disabled = true;
   if (request.job_dir || request.output_dir) state.jobHistory.add(request.job_dir || request.output_dir);
   status('正在检查…');
   document.querySelectorAll('button').forEach(button => { if (!button.classList.contains('nav')) button.disabled = true; });
@@ -92,9 +94,11 @@ async function run(request, resultId) {
     return null;
   } finally {
     state.busy = false;
+    byId('sdModel').disabled = false;
     document.querySelectorAll('button').forEach(button => { if (!button.classList.contains('nav')) button.disabled = false; });
     byId('installBoard').disabled = !state.boardReadyToInstall;
     byId('runStock').disabled = !state.stockPlan;
+    byId('startBackup').disabled = byId('startRestore').disabled = !storageModelSupported();
     byId('progress').hidden = true;
   }
 }
@@ -121,7 +125,8 @@ function handleProgress(event) {
     restore_write_session_entry: '正在连接相机以写入恢复数据…',
     restore_reconnected: '相机已重连，正在核对写入状态…',
     restore_prior_state: '正在核对上次恢复的相机状态…',
-    fragment_write_begin: '正在写入并校验片段…',
+    fragment_write_begin: '正在写入并校验片段…', restore_write: '正在写入并校验片段…',
+    backup_read: '正在备份', backup_verified: '正在备份',
     restore_nor_reconnect: '启动数据阶段：正在重新连接相机…',
     restore_nor_prepare: '存储恢复已验证，正在准备重建启动数据…',
     restore_nor_install: '正在准备相机启动数据重建…',
@@ -130,7 +135,7 @@ function handleProgress(event) {
     restore_nor_cleanup: '正在清理临时恢复入口…', restore_nor_normal: '正在返回正常模式',
     return_normal: '正在返回正常模式',
     mode: '正在检查存储卡连接', mount: '正在等待存储卡挂载', reboot: '正在准备存储卡连接'
-  }[event.stage] || '正在执行任务';
+  }[event.stage] || event.message || '正在执行任务';
   const attempt = event.retry ? ` ${event.retry}/${event.max_retries || 5}` : '';
   const total = event.total_retries ? ` · 累计 ${event.total_retries}` : '';
   status(`${stage}${attempt}${total}`);
@@ -152,7 +157,7 @@ function handleProgress(event) {
       showRestorePhase('verify');
       byId('restoreVerifyBar').value = totalBytes > 0 ? Math.min(1, bytes / totalBytes) : 0;
       setText('restoreBytes', `已校验 ${bytes.toLocaleString()} / ${totalBytes.toLocaleString()} 字节`);
-    } else if (event.stage?.startsWith('fragment_write_')) {
+    } else if (event.stage === 'restore_write' || event.stage?.startsWith('fragment_write_')) {
       showRestorePhase('write');
     } else if (['prepare', 'control', 'bridge', 'uart', 'data', 'snapshot', 'restore_plan',
                 'restore_reconnect', 'restore_retry', 'restore_capture_retry', 'restore_reentry_retry',
@@ -173,8 +178,7 @@ async function checkBoard() {
   if (state.boardReadyToInstall) { byId('installBoard').click(); return; }
   if (!state.boardJob) {
     const job = newJob('board_install');
-    const prepared = await run({ action: 'prepare', kind: 'board_install',
-      inputs: { camera_model: connectionCameraModel() }, output_dir: job }, 'boardResult');
+    const prepared = await run({ action: 'prepare', kind: 'board_install', inputs: {camera_model: connectionCameraModel()}, output_dir: job }, 'boardResult');
     if (!prepared || prepared.status !== 'READY') return;
     state.boardJob = job;
   }
@@ -227,21 +231,26 @@ async function prepareCard(confirmed = false) {
   }
 }
 async function startStock() {
-  if (!['ILCE-7M4', 'ILCE-7RM5'].includes(byId('sdModel').value)) {
+  if (!usbRecovery() && !guidedSDModels.has(byId('sdModel').value)) {
     return setText('stockResult', '此机型的转接头恢复尚不支持。');
   }
-  if (![byId('stockModel'), byId('stockPower'), byId('stockCard')].every(box => box.checked)) {
+  if (usbRecovery()) {
+    byId('usbRecoveryResult').classList.remove('stability-success');
+    if (!state.usbFirmware || !byId('usbModelConfirmed').checked || !byId('usbPower').checked)
+      return setText('usbRecoveryResult', '请选择原始固件包并确认机型和供电。');
+  } else if (![byId('stockModel'), byId('stockPower'), byId('stockCard')].every(box => box.checked)) {
     return setText('stockResult', '请确认机型、供电和卡槽 1 的 DAT。');
   }
   if (!state.controlVerified) return setText('stockResult', '请先检查转接头。');
   if (!state.stockJob) {
     const job = newJob('stock_sd_recovery');
     const prepared = await run({ action: 'prepare', kind: 'stock_sd_recovery',
-      inputs: { sd_ready: true, camera_model: byId('sdModel').value }, output_dir: job }, 'stockResult');
+      inputs: usbRecovery() ? { camera_model: connectionCameraModel(), recovery_transport: 'usb', dat: state.usbFirmware } :
+        { sd_ready: true, camera_model: connectionCameraModel() }, output_dir: job }, usbRecovery() ? 'usbRecoveryResult' : 'stockResult');
     if (!prepared || prepared.status !== 'READY') return;
     state.stockJob = job;
   }
-  const plan = await run({ action: 'stock_plan', job_dir: state.stockJob }, 'stockResult');
+  const plan = await run({ action: 'stock_plan', job_dir: state.stockJob, camera_model: byId('sdModel').value }, usbRecovery() ? 'usbRecoveryResult' : 'stockResult');
   if (!plan) return;
   if (plan.status === 'READY' && plan.plan_digest) {
     state.stockPlan = plan.plan_digest;
@@ -265,15 +274,21 @@ function showStockOutcome(which) {
 async function runStock() {
   if (!state.stockJob || !state.stockPlan) return;
   const yes = await confirmAction('确认原厂恢复方案',
-    '将使用卡槽 1 存储卡中的固件包恢复相机。此操作可能导致数据丢失、相机无法启动，并可能影响原厂保修。请保持供电和连接。');
+    usbRecovery() ? window.localization.translate('将通过 USB 传输所选原始固件包。请保持相机供电和连接，等待程序确认完成。') :
+    (guidedSDModels.get(byId('sdModel').value)?.hardware_tested ? '' : window.localization.translate(byId('stockModelLabel').dataset.sourceText) + '\n') + guidedSlotText(window.localization.translate('将使用卡槽 1 存储卡中的固件包恢复相机。此操作可能导致数据丢失、相机无法启动，并可能影响原厂保修。请保持供电和连接。')));
   if (!yes) return;
-  const result = await run({ action: 'stock_run', job_dir: state.stockJob,
-    confirmed_plan_digest: state.stockPlan }, 'stockResult');
+  const result = await run({ action: 'stock_run', job_dir: state.stockJob, camera_model: byId('sdModel').value,
+    confirmed_plan_digest: state.stockPlan }, usbRecovery() ? 'usbRecoveryResult' : 'stockResult');
   if (result?.stale_plan) {
     state.stockJob = null; state.stockPlan = null;
     setText('stockResult', '相机内容已变化，未写入。请重新读取并制定方案。');
   }
-  if (result?.status === 'NEEDS_USER_ACTION' && result.stock_reboot_acknowledged) {
+  if (usbRecovery() && result?.status === 'VERIFIED') {
+    setText('usbRecoveryResult', '恢复已完成并验证。请检查机身版本、菜单、取景和拍照。');
+    byId('usbRecoveryResult').classList.add('stability-success');
+    state.stockJob = state.stockPlan = null;
+  }
+  if (!usbRecovery() && result?.status === 'NEEDS_USER_ACTION' && result.stock_reboot_acknowledged) {
     state.stockStarted = Date.now();
     showStockOutcome('current');
     setText('stockResult', '重启指令已确认。请等待相机屏幕显示更新完成，再明确记录结果。');
@@ -310,6 +325,7 @@ function norWaitTimeoutText(result) {
 }
 
 async function startRestore() {
+  if (!storageModelSupported()) return setText('restoreResult', '此机型暂不支持全量备份或从备份恢复。');
   byId('restoreResult').classList.remove('nor-timeout-guidance');
   if (!byId('restorePower').checked) return setText('restoreResult', '请确认稳定供电。');
   if (!state.controlVerified) return setText('restoreResult', '请先检查转接头。');
@@ -325,8 +341,8 @@ async function startRestore() {
   const restoreInputs = { target_snapshot: state.restoreTarget, restore_profile: 'capability',
                           camera_model: connectionCameraModel() };
   if (connectionCameraModel() === 'ILCE-7RM3' && state.boot0) restoreInputs.boot0 = state.boot0;
-  const prepared = await run({ action: 'prepare', kind: 'scoped_restore',
-    inputs: restoreInputs, output_dir: job }, 'restoreResult');
+  const prepared = await run({ action: 'prepare', kind: 'scoped_restore', inputs: restoreInputs,
+    output_dir: job }, 'restoreResult');
   if (prepared?.status !== 'READY') {
     state.restoreFinished = Date.now();
     showRestorePhase(null);
@@ -358,6 +374,8 @@ async function startRestore() {
     }
     else if (result.status === 'PARTIAL') setText('restoreResult', taskText(result) + '\n' +
       (state.failed ? `恢复流程已完成，${state.failed}处写入校验未通过` : '没有可写的恢复片段；请查看跳过区域'));
+    else if (result.status === 'VERIFIED' && result.nor_status === 'NOT_REQUIRED' && result.camera_model === 'ILCE-7M3')
+      setText('restoreResult', '恢复已完成并验证。请检查机身版本、菜单、取景和拍照。');
     else if (result.status === 'VERIFIED' && result.nor_status === 'VERIFIED')
       setText('restoreResult', '存储恢复与启动数据重建已验证，相机已返回普通模式。请检查取景与菜单是否正常。');
     else if (result.status === 'VERIFIED' && !result.success_with_skips && result.nor_status !== 'UNSUPPORTED') { setText('restoreResult', '恢复尚未全部验证，请查看日志。\n' + value(result, 'summary')); status('恢复尚未全部验证，请查看日志。', 'warning'); }
@@ -451,6 +469,11 @@ bind('openFastbootDriver', () => window.camera.openFastbootDriver());
 bind('recheckFastboot', () => checkConnection(true));
 bind('probeControl', () => probeControl());
 bind('stockControl', () => probeControl('stockResult'));
+bind('chooseUSBFirmware', async () => {
+  const selected = await window.camera.choose('firmware');
+  if (selected) { state.usbFirmware = selected; state.stockJob = state.stockPlan = null; setText('usbFirmwarePath', selected); }
+});
+bind('startUSBRecovery', startStock);
 bind('backupControl', () => probeControl('backupResult'));
 bind('restoreControl', () => probeControl('restoreResult'));
 bind('chooseDAT', async () => { state.dat = await choose('dat', 'datPath') || state.dat; byId('chooseCard').disabled = byId('cameraCard').disabled = !state.dat; });
@@ -474,7 +497,13 @@ bind('priorBlink', () => stockOutcome('blink'));
 bind('chooseRestore', async () => {
   const selected = await window.camera.choose('directory');
   if (selected) {
-    state.restoreTarget = await window.camera.resolveSnapshot(selected);
+    const resolved = await run({action: 'resolve_snapshot', target_snapshot: selected}, 'restoreResult');
+    if (!resolved) return;
+    const recorded = resolved.camera_model;
+    if (sdModels.some(([id]) => id === recorded) && recorded !== connectionCameraModel()) {
+      byId('sdModel').value = recorded; updateSDModelPresentation();
+    }
+    state.restoreTarget = resolved.snapshot || resolved.path || selected;
     state.restoreJob = null; state.restoreFailure = false;
     state.restoreStarted = state.restoreFinished = state.norStarted = state.norFinished = state.norWriterStarted = null; state.planned = null;
     showRestorePhase(null);
@@ -516,13 +545,24 @@ function updateTimers() {
 }
 setInterval(updateTimers, 1000);
 bind('cameraReady', () => page('connection'));
-const sdModels = [['ILCE-7M4','A7 IV'],['ILCE-7RM5','A7R V'],['ILCE-7RM3','A7R III'],['ILCE-7SM3','A7S III'],['ILCE-1','A1'],['ILCE-1M2','A1 II'],['ILCE-9M3','A9 III'],['ILME-FX2','FX2'],['ILME-FX3','FX3'],['ILME-FX3A','FX3A'],['ILME-FX6','FX6'],['ILME-FX30','FX30']];
-for (const [id, name] of sdModels) byId('sdModel').add(new Option(`${name} (${id})`, id));
-// Global model selector drives board/connection/backup injection; SD card
-// recovery keeps its own sdModel selector on the stock page.
-const injectionModels = [['ILCE-7M4','A7 IV'],['ILCE-7RM5','A7R V'],['ILCE-7RM3','A7R III']];
-for (const [id, name] of injectionModels) byId('globalModel').add(new Option(`${name} (${id})`, id));
-byId('globalModel').value = 'ILCE-7M4';
+const sdModels = [['ILCE-7M4','A7 IV'],['ILCE-7RM5','A7R V'],['ILCE-7RM3','A7R III'],['ILCE-7M3','A7 III'],['ILCE-7SM3','A7S III'],['ILCE-1','A1'],['ILCE-1M2','A1 II'],['ILCE-9M3','A9 III'],['ILME-FX2','FX2'],['ILME-FX3','FX3'],['ILME-FX3A','FX3A'],['ILME-FX6','FX6'],['ILME-FX30','FX30']];
+for (const [id, name] of sdModels) {
+  byId('sdModel').add(new Option(`${name} (${id})`, id));
+  byId('initialModel').add(new Option(`${name} (${id})`, id));
+}
+const savedCameraModel = localStorage.getItem('CameraRecoveryModel');
+if (sdModels.some(([id]) => id === savedCameraModel)) byId('sdModel').value = savedCameraModel;
+byId('initialModel').value = byId('sdModel').value;
+byId('modelChooser').hidden = Boolean(savedCameraModel);
+bind('confirmModel', () => {
+  byId('sdModel').value = byId('initialModel').value;
+  localStorage.setItem('CameraRecoveryModel', byId('sdModel').value);
+  byId('modelChooser').hidden = true;
+  updateSDModelPresentation();
+});
+function storageModelSupported() { return ['ILCE-7M3', 'ILCE-7M4', 'ILCE-7RM5', 'ILCE-7RM3'].includes(connectionCameraModel()); }
+function usbRecovery() { return byId('sdModel').value === 'ILCE-7M3'; }
+
 function officialInstructions() {
   setText('officialText', byId('sdModel').value === 'ILME-FX6' ?
     '请安全推出卡片。连接原装 AC 电源，将存有 BODYDATA.DAT 的 SDXC 或 CFexpress Type A 卡插入卡槽 B。打开 Maintenance（维护）→ Version（版本）→ Version Up（版本更新），核对版本后按屏幕提示执行。' :
@@ -530,7 +570,7 @@ function officialInstructions() {
 }
 function setSDStep(step) {
   state.sdStep = step;
-  byId('sdEntry').hidden = step !== 'entry';
+  byId('sdEntry').hidden = usbRecovery() || step !== 'entry';
   byId('sdHelper').hidden = !['source', 'target'].includes(step);
   byId('sdSource').hidden = step !== 'source';
   byId('sdTarget').hidden = step !== 'target';
@@ -542,7 +582,7 @@ function setSDStep(step) {
   byId('chooseCard').disabled = byId('cameraCard').disabled = !state.dat;
   byId('cameraCardConfirmation').hidden = !state.cameraRoute;
   setText('targetDAT', '所选文件：' + (state.dat || ''));
-  setText('confirmSlot', state.cameraRoute ? '确认卡仍在槽 1，继续' : '已插入卡槽 1，继续');
+  setText('confirmSlot', guidedSlotText(state.cameraRoute ? '确认卡仍在槽 1，继续' : '已插入卡槽 1，继续'));
   setText('stockAdapterState', state.controlVerified ? 'Multi 转接头已验证' : '请先检查 Multi 转接头');
 }
 function sdHelper(official) {
@@ -551,13 +591,10 @@ function sdHelper(official) {
   setText('datPath', '尚未选择 DAT。'); setText('sdResult', '');
   officialInstructions(); setSDStep('source');
 }
+const guidedSDModels = new Map([['ILCE-7M4', {hardware_tested: true, card_slot: '1'}], ['ILCE-7RM5', {hardware_tested: true, card_slot: '1'}]]);
 function connectionCameraModel() {
-  const model = byId('globalModel') ? byId('globalModel').value : 'ILCE-7M4';
-  if (model === 'ILCE-7RM5') return 'ILCE-7RM5';
-  if (model === 'ILCE-7RM3') return 'ILCE-7RM3';
-  return 'ILCE-7M4';
+  return byId('sdModel').value;
 }
-
 function chooseBoot0(destinationId) {
   return async () => {
     const selected = await window.camera.choose('boot0');
@@ -570,36 +607,65 @@ function chooseBoot0(destinationId) {
 }
 bind('chooseBoot0', chooseBoot0('boot0Path'));
 bind('chooseConnectionBoot0', chooseBoot0('connectionBoot0Path'));
-
 function refreshA7r3Boot0UI() {
   const isA7r3 = connectionCameraModel() === 'ILCE-7RM3';
-  const connEl = byId('a7r3ConnectionBoot0');
-  if (connEl) connEl.hidden = !isA7r3;
-  const backupEl = byId('a7r3Boot0');
-  if (backupEl) backupEl.hidden = !isA7r3;
+  byId('a7r3ConnectionBoot0').hidden = !isA7r3;
+  byId('a7r3Boot0').hidden = !isA7r3;
 }
 byId('sdModel').addEventListener('change', refreshA7r3Boot0UI);
-byId('globalModel').addEventListener('change', refreshA7r3Boot0UI);
 refreshA7r3Boot0UI();
-byId('sdModel').addEventListener('change', () => {
-  const model = byId('sdModel').value;
-  const r5 = model === 'ILCE-7RM5';
-  const r3 = model === 'ILCE-7RM3';
-  const supported = ['ILCE-7M4', 'ILCE-7RM5', 'ILCE-7RM3'].includes(model);
-  setText('adapterRecoveryTitle', r5 ? 'A7R V 引导恢复' : (r3 ? 'A7R III 引导恢复' : 'A7 IV 引导恢复'));
-  setText('adapterRecoveryDescription', r5 ?
+function guidedSlotText(text) {
+  return guidedSDModels.get(byId('sdModel').value)?.card_slot === 'B' ? text.replaceAll('卡槽 1', '卡槽 B').replaceAll('槽 1', '槽 B').replaceAll('slot 1', 'slot B') : text;
+}
+function updateSDModelPresentation(reset = true) {
+  const id = byId('sdModel').value;
+  const name = sdModels.find(row => row[0] === id)?.[1] || id;
+  const r5 = id === 'ILCE-7RM5';
+  const supported = guidedSDModels.has(id);
+  const archive = ['ILCE-7M4', 'ILCE-7RM5'].includes(id);
+  setText('adapterRecoveryTitle', name + ' 引导恢复');
+  setText('adapterRecoveryDescription', id === 'ILCE-7M4' ?
+    '无法进入菜单时，A7 IV 可使用 Multi 转接头启动恢复。' : r5 ?
     '无法进入菜单时，A7R V 可使用 Multi 转接头启动恢复。' :
-    (r3 ? '无法进入菜单时，A7R III 可使用 Multi 转接头启动恢复。' :
-    '无法进入菜单时，A7 IV 可使用 Multi 转接头启动恢复。'));
-  setText('stockModelLabel', r5 ? '我确认相机是 A7R V（ILCE-7RM5）' : (r3 ? '我确认相机是 A7R III（ILCE-7RM3）' : '我确认相机是 A7M4（ILCE-7M4）'));
-  byId('stockModel').checked = false;
-  byId('stockCard').checked = false;
+    '通过 Multi 转接头进入临时恢复模式，准备从 SD 卡恢复原厂固件。' +
+      (guidedSDModels.get(id)?.hardware_tested ? '' : '\n已完成离线适配，待实机测试。'));
+  setText('stockModelLabel', id === 'ILCE-7M4' ? '我确认相机是 A7M4（ILCE-7M4）' : r5 ?
+    '我确认相机是 A7R V（ILCE-7RM5）' : `我确认相机是 ${name}（${id}）`);
+  setText('preparedCard', guidedSlotText('我已放入相机卡槽 1'));
   byId('adapterRecovery').hidden = !supported;
-  byId('moreFirmwareDownloads').hidden = !supported;
+  byId('moreFirmwareDownloads').hidden = !archive;
   byId('sdUnsupported').hidden = supported;
-  state.stockJob = state.stockPlan = null;
-  setSDStep('entry');
-});
+  byId('sdOfficialEntry').hidden = id === 'ILCE-7M3';
+  byId('sdUSBOnlyNotice').hidden = true;
+  setText('storageModelNotice', storageModelSupported() ? '' : '此机型暂不支持全量备份或从备份恢复。');
+  byId('startBackup').disabled = !storageModelSupported();
+  byId('startRestore').disabled = !storageModelSupported();
+  byId('usbRecovery').hidden = !usbRecovery();
+  byId('sdEntry').hidden = usbRecovery() || state.sdStep !== 'entry';
+  if (reset) {
+    localStorage.setItem('CameraRecoveryModel', id);
+    state.controlVerified = false; state.dataVerified = false;
+    setText('connectionResult', '当前机型已更改，请重新检查转接头和连接。');
+    state.usbFirmware = null; setText('usbFirmwarePath', '尚未选择固件包。');
+    state.backupJob = null; state.restoreJob = null; state.boardJob = null; state.boardReadyToInstall = false;
+    byId('usbModelConfirmed').checked = false;
+    byId('stockModel').checked = false;
+    byId('stockCard').checked = false;
+    state.stockJob = state.stockPlan = null;
+    setSDStep('entry');
+  }
+}
+async function loadSDModels() {
+  try {
+    const result = await window.camera.run({action: 'sd_models'});
+    if (Array.isArray(result?.models) && result.models.length) {
+      guidedSDModels.clear();
+      for (const row of result.models) if (sdModels.some(([id]) => id === row.id)) guidedSDModels.set(row.id, row);
+    }
+  } catch { /* Preserve the established M4/R5 startup flow if metadata is unavailable. */ }
+  updateSDModelPresentation(false);
+}
+byId('sdModel').addEventListener('change', () => updateSDModelPresentation());
 bind('officialPrepare', () => sdHelper(true));
 bind('helpCard', () => sdHelper(false));
 bind('officialReady', () => { state.official = true; state.fromHelper = false; officialInstructions(); setSDStep('officialUpdate'); });
@@ -617,3 +683,5 @@ for (const id of ['stockPower','backupPower','restorePower']) byId(id).addEventL
   for (const other of ['stockPower','backupPower','restorePower']) byId(other).checked = byId(id).checked;
 });
 byId('followLogs').addEventListener('change', () => { if (byId('followLogs').checked) byId('logText').scrollTop = byId('logText').scrollHeight; });
+
+const sdModelsReady = loadSDModels();

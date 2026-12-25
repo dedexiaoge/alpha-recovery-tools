@@ -69,7 +69,10 @@ function createWindow() {
   if (process.env.CAMERA_RECOVERY_SMOKE === '1') mainWindow.webContents.once('did-finish-load', async () => {
     try {
       const result = await mainWindow.webContents.executeJavaScript(`(async () => {
+        await sdModelsReady;
         document.getElementById('selectEnglish').click();
+        document.getElementById('initialModel').value = 'ILCE-7M4';
+        document.getElementById('confirmModel').click();
         document.getElementById('checkBoard').click();
         for (let i = 0; i < 100; i++) {
           if (document.getElementById('boardResult').textContent.includes('ALREADY_INSTALLED')) break;
@@ -144,10 +147,39 @@ function createWindow() {
           throw new Error('R5 stock task did not receive the selected model');
         document.getElementById('sdBack').click();
         models.value = 'ILME-FX6'; models.dispatchEvent(new Event('change'));
-        if (!downloads.hidden || !document.getElementById('adapterRecovery').hidden)
-          throw new Error('A7 IV downloads or guidance shown for FX6');
+        if (!downloads.hidden || document.getElementById('adapterRecovery').hidden)
+          throw new Error('FX6 guided recovery or firmware archive capability mismatch');
         document.getElementById('officialReady').click();
         if (!document.getElementById('officialText').textContent.includes('slot B')) throw new Error('FX6 card instructions missing');
+        for (const [id, metadata] of guidedSDModels) {
+          if (id === 'ILCE-7M3') continue;
+          models.value = id; models.dispatchEvent(new Event('change'));
+          if (document.getElementById('adapterRecovery').hidden || connectionCameraModel() !== id ||
+              !document.getElementById('stockModelLabel').textContent.includes(id)) throw new Error('Guided model presentation mismatch: ' + id);
+          if (!metadata.hardware_tested && !document.getElementById('adapterRecoveryDescription').textContent.includes('pending hardware testing'))
+            throw new Error('New model incorrectly presented as hardware tested: ' + id);
+          document.getElementById('preparedCard').click();
+          state.controlVerified = true;
+          document.getElementById('stockModel').checked = true;
+          document.getElementById('stockPower').checked = true;
+          await checkConnection();
+          if (!state.controlVerified) throw new Error('Guided connection failed: ' + id);
+          await run({action: 'prepare_card_connection', route: 'camera', camera_model: connectionCameraModel()}, 'sdResult');
+          await startStock();
+          if (!document.getElementById('logText').textContent.includes('Fake guided stock run ' + id)) throw new Error('Guided stock run lost selected model: ' + id);
+          if (!state.stockJob) throw new Error('Guided stock preparation failed: ' + id);
+        }
+        if (guidedSDModels.size < 7) throw new Error('Registry guided model count mismatch');
+        models.value = 'ILCE-7M3'; models.dispatchEvent(new Event('change'));
+        if (document.getElementById('usbRecovery').hidden || !document.getElementById('sdEntry').hidden || connectionCameraModel() !== 'ILCE-7M3')
+          throw new Error('M3 must use its USB recovery workflow');
+        if (state.controlVerified) throw new Error('Changing model retained a verified connection');
+        state.controlVerified = true; state.usbFirmware = 'original-m3.DAT';
+        document.getElementById('usbModelConfirmed').checked = true;
+        document.getElementById('usbPower').checked = true;
+        await startStock();
+        if (!state.stockJob || !document.getElementById('logText').textContent.includes('Fake M3 USB task prepared'))
+          throw new Error('M3 USB task not prepared');
         models.value = 'ILCE-7M4'; models.dispatchEvent(new Event('change'));
         document.getElementById('preparedCard').click();
         if (document.getElementById('stockReady').hidden || !document.getElementById('stockCard').checked) throw new Error('Prepared card route failed');
@@ -277,7 +309,7 @@ function createWindow() {
           log: document.getElementById('logText').textContent,
           untranslated: (document.querySelector('.shell').textContent.match(/[\u3400-\u9fff]+/g) || []) };
       })()`);
-      if (result.pages.length !== 6 || result.modelCount !== 11 || !result.freshRestore || result.language !== 'en' || !result.title.includes('Multi adapter') ||
+      if (result.pages.length !== 6 || result.modelCount !== 12 || !result.freshRestore || result.language !== 'en' || !result.title.includes('Multi adapter') ||
           !result.result.includes('ALREADY_INSTALLED') ||
           !result.chineseResult.includes('转接头已安装') || !result.log.includes('reconcile') ||
           result.untranslated.length)
@@ -313,7 +345,7 @@ ipcMain.handle('open-firmware-archive', (_event, model) => {
 });
 
 ipcMain.handle('open-support', (_event, model) => {
-  const models = ['ILCE-7M4','ILCE-7RM5','ILCE-7SM3','ILCE-1','ILCE-1M2','ILCE-9M3','ILME-FX2','ILME-FX3','ILME-FX3A','ILME-FX6','ILME-FX30'];
+  const models = ['ILCE-7M4','ILCE-7RM5','ILCE-7M3','ILCE-7SM3','ILCE-1','ILCE-1M2','ILCE-9M3','ILME-FX2','ILME-FX3','ILME-FX3A','ILME-FX6','ILME-FX30'];
   if (!models.includes(model)) throw new Error('Unsupported camera model');
   const product = model === 'ILME-FX6' ? 'ilme-fx6v' : model.toLowerCase();
   return shell.openExternal(`https://www.sony.com/electronics/support/product/${product}/downloads`);
@@ -368,12 +400,8 @@ ipcMain.handle('remove-fastboot-winusb', async (_event, language) => {
 ipcMain.handle('paths', () => ({ taskRoot: path.join(userRoot(), 'Tasks'), platform: process.platform, version: app.getVersion() }));
 
 ipcMain.handle('choose', async (_event, kind) => {
-  const openFile = kind === 'dat' || kind === 'file' || kind === 'boot0';
-  const properties = openFile ? ['openFile'] : ['openDirectory'];
-  let filters;
-  if (kind === 'dat') filters = [{ name: 'Sony DAT', extensions: ['dat'] }];
-  else if (kind === 'boot0') filters = [{ name: 'boot0 backup', extensions: ['bin'] }];
-  const options = { properties, filters };
+  const properties = ['dat', 'firmware', 'boot0'].includes(kind) ? ['openFile'] : ['openDirectory'];
+  const options = { properties, filters: kind === 'dat' ? [{ name: 'DAT', extensions: ['dat'] }] : kind === 'firmware' ? [{ name: 'Original firmware', extensions: ['dat', 'exe', 'dmg'] }] : kind === 'boot0' ? [{ name: 'boot0 backup', extensions: ['bin'] }] : undefined };
   const selection = await dialog.showOpenDialog(mainWindow, options);
   return selection.canceled ? null : selection.filePaths[0];
 });
@@ -433,12 +461,13 @@ ipcMain.handle('stop-stability', async () => {
 });
 
 ipcMain.handle('worker', async (event, request) => {
-  if (workerBusy) throw new Error('Another camera task is still running');
   if (!request || typeof request !== 'object' || typeof request.action !== 'string') {
     throw new Error('Invalid worker action');
   }
+  const metadataOnly = request.action === 'sd_models';
+  if (workerBusy && !metadataOnly) throw new Error('Another camera task is still running');
   const { executable, args } = workerCommand();
-  workerBusy = true;
+  if (!metadataOnly) workerBusy = true;
   try {
     if (request.action === 'connection_stability') {
       const folder = path.join(userRoot(), 'StabilityChecks');
@@ -503,7 +532,7 @@ ipcMain.handle('worker', async (event, request) => {
       }
       activeStability = null;
     }
-    workerBusy = false;
+    if (!metadataOnly) workerBusy = false;
   }
 });
 

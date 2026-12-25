@@ -18,20 +18,18 @@ from pathlib import Path
 
 # David's ILCE-7M4 uart_boot firmware pings.
 VERSIONS = {b"uart_boot 1", b"uart_boot 2"}
-
-# a7r3-toolkit ILCE-7RM3 push-pull firmware pings (pp16 is the Multi-port build;
-# od15 is retained for completeness on USB-C D-/D+ routes).
-A7R3_VERSIONS = {b"zve10_uart_pp 16", b"zve10_uart_od 15"}
-
-# CXD90045 BootROM serial-boot record types (differ from David's M4 sequence).
+ARM32_SENDER = b"zve10_uart_od 15"
+M3_SENDER = b"zve10_uart_pp 16"
+# Candidate from the upstream ZV-E10 EXBL header. Unverified on ILCE-7M3.
+ARM32_ROM_TOKEN = 0x8CB102DC
+# CXD90045 BootROM serial-boot record types (shared by the ARM32 models).
+A7R3_VERSIONS = {M3_SENDER, ARM32_SENDER}
 A7R3_SET_UNLOCK = 0x0000
 A7R3_MEM_WRITE = 0x0001
 A7R3_SET_ENTRY = 0xFFFF
 A7R3_LOAD_ADDR = 0xFE020000
 A7R3_ENTRY = 0xFE020001
-# ROM record limit is 4086 payload bytes; 4084 keeps every MEM_WRITE word-aligned.
 A7R3_CHUNK = 4084
-
 LOAD_ADDR = 0xFE020000
 MAX_RECORD_PAYLOAD = 512
 RECORD_GAP = 0.0144
@@ -98,25 +96,22 @@ def boot_records(payload: bytes, addr: int = LOAD_ADDR, entry: int | None = None
     yield record(0x0123, 0)
 
 
-def a7r3_boot_records(payload: bytes, token: int) -> list[bytes]:
-    """Yield the CXD90045 (A7R3) BootROM records for a payload + unlock token.
-
-    Group must open and close with the same type; ``SET_UNLOCK`` is used at both
-    ends so flag0 survives group closure (a ``marker(0x0123)`` would drop it).
-    """
-    if not payload:
-        raise ValueError("empty payload")
+def arm32_records(stage1: bytes, token: int = ARM32_ROM_TOKEN):
+    """Thumb entry, aligned chunks and matching opening/closing ROM records."""
+    if not stage1 or len(stage1) > 8192:
+        raise ValueError("invalid ARM32 first-stage length")
     if not 0 <= token <= 0xFFFFFFFF:
         raise ValueError("token must be uint32")
-    out = [record(A7R3_SET_UNLOCK, token)]
-    off = 0
-    while off < len(payload):
-        chunk = payload[off:off + A7R3_CHUNK]
-        out.append(record(A7R3_MEM_WRITE, A7R3_LOAD_ADDR + off, chunk))
-        off += len(chunk)
-    out.append(record(A7R3_SET_ENTRY, A7R3_ENTRY))
-    out.append(record(A7R3_SET_UNLOCK, token))
-    return out
+    yield record(0, token)
+    for offset in range(0, len(stage1), A7R3_CHUNK):
+        yield record(1, LOAD_ADDR + offset, stage1[offset:offset + A7R3_CHUNK])
+    yield record(0xFFFF, LOAD_ADDR | 1)
+    yield record(0, token)
+
+
+def a7r3_boot_records(payload: bytes, token: int) -> list[bytes]:
+    """PR-compatible name for the shared CXD90045 BootROM record sequence."""
+    return list(arm32_records(payload, token))
 
 
 class Bridge:
@@ -180,10 +175,10 @@ class Bridge:
                 continue
             raise BridgeError(f"unexpected bridge event 0x{kind:02x}")
 
-    def ping(self, on_uart=None) -> bytes:
+    def ping(self, on_uart=None, *, arm32=False) -> bytes:
         self.send(1)
         version = self.ack(on_uart=on_uart)
-        if version not in VERSIONS:
+        if version not in VERSIONS and not (arm32 and version in (ARM32_SENDER, M3_SENDER)):
             raise BridgeError(f"unexpected bridge firmware version: {version!r}")
         return version
 
@@ -240,55 +235,50 @@ class Bridge:
             if on_stage is not None:
                 on_stage("carrier_off_ack", b"")
 
-    def boot_payload_a7r3(self, payload: bytes, token: int, *, duration: float = 6.0,
-                          record_gap: float = 0.0144, group_gap: float = 0.05,
-                          reset: bool = True, reset_delay: float = 0.1,
-                          sleep=time.sleep, on_stage=None, on_uart=None, on_group=None):
-        """Reset an A7R3 and replay the SET_UNLOCK/MEM_WRITE/SET_ENTRY group.
+    def _check_idle(self, *, push_pull=False):
+        self.send(9)
+        status = self.ack()
+        # v15 reports mode, GPIO function, level, pulls, drive and pending TX.
+        if len(status) != 7 or status[:2] != b"\0\x05" or any(status[3:]):
+            raise BridgeError("ARM32 bridge is not idle with open-drain output")
 
-        The A7R3 push-pull firmware disables the UART echo channel (CMD_BAUD and
-        CMD_UART both answer ``UART disabled``), so there is no ``wait_uart``
-        handshake here: success is observed by the camera enumerating as Fastboot
-        (VID 18D1/PID 4EE0) after the group replay. ``on_group``, if given, is
-        called after every replayed group so the caller can poll for Fastboot
-        enumeration and stop early.
+    def boot_arm32(self, stage1: bytes, *, camera_model="ILCE-7M4", on_stage=None, sleep=time.sleep,
+                   monotonic=time.monotonic, token: int | None = None):
+        """One reset and a bounded series of complete groups, then release TX.
+
+        Neither the upstream stage1 nor its open-drain sender supplies the
+        ARM64 UART ready line. The host checks the actual running code by USB.
         """
-        version = self.ping_a7r3(on_uart=on_uart)
-        if on_stage is not None:
-            on_stage("ping_ack", version)
-        records = a7r3_boot_records(payload, token)
-        if on_stage is not None:
-            on_stage("records", str(len(records)).encode())
-        self.carrier(True, on_uart=on_uart)
-        if on_stage is not None:
-            on_stage("carrier_on_ack", b"")
+        if token is None:
+            token = ARM32_ROM_TOKEN
+        records = tuple(arm32_records(stage1, token))
+        report = on_stage or (lambda name, data: None)
+        version = self.ping(arm32=True)
+        if camera_model in ("ILCE-7M3", "ILCE-7RM3") and version != M3_SENDER:
+            raise BridgeError("CXD90045 RAM entry requires the PP16 Multi adapter firmware")
+        report("ping_ack", version)
+        if version in (ARM32_SENDER, M3_SENDER):
+            self._check_idle()
         try:
-            if reset:
-                self.reset(on_uart=on_uart)
-                if on_stage is not None:
-                    on_stage("reset_ack", b"")
-                sleep(reset_delay)
-            # Replay the whole group for the duration to cover the camera's
-            # post-power-on receive window; a single send easily misses it.
-            deadline = time.monotonic() + duration
-            groups = 0
-            while time.monotonic() < deadline:
-                for index, item in enumerate(records):
-                    self.blob(item, on_uart=on_uart)
-                    if on_stage is not None:
-                        on_stage("record_ack", b"")
-                    if index + 1 < len(records):
-                        sleep(record_gap)
-                groups += 1
-                if on_group is not None and on_group():
+            self.carrier(True)
+            report("carrier_on_ack", b"")
+            self.reset()
+            report("reset_ack", b"")
+            sleep(0.1)
+            deadline = monotonic() + (6 if camera_model in ("ILCE-7M3", "ILCE-7RM3") else 15)
+            while True:
+                for item in records:
+                    self.blob(item)
+                    report("record_ack", b"")
+                    sleep(RECORD_GAP if camera_model in ("ILCE-7M3", "ILCE-7RM3") else 0.002)
+                if monotonic() >= deadline:
                     break
-                sleep(group_gap)
-            if on_stage is not None:
-                on_stage("groups", str(groups).encode())
+                sleep(0.05)
         finally:
-            self.carrier(False, on_uart=on_uart)
-            if on_stage is not None:
-                on_stage("carrier_off_ack", b"")
+            self.carrier(False)
+            report("carrier_off_ack", b"")
+        if version in (ARM32_SENDER, M3_SENDER):
+            self._check_idle()
 
     def wait_uart(self, needle: bytes, timeout: float, on_uart=None) -> bool:
         if not needle or timeout <= 0:

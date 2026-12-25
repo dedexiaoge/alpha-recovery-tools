@@ -140,6 +140,8 @@ def install() -> None:
     _install_fcntl_lock()
     _install_libusb()
     from recovery_tool import card_connection, sd_card_prepare, task_worker
+    from recovery_tool.windows_restore_io import WindowsRestoreBackend
+    task_worker.Backend = WindowsRestoreBackend
     root = app_root()
     card_connection.APP_ROOT = task_worker.APP_ROOT = root
     card_connection.TASK_ROOT = task_worker.TASK_ROOT = root / "Tasks"
@@ -197,6 +199,11 @@ def _check_squashfs(tool: Path) -> None:
 
 
 def main() -> None:
+    if sys.argv[1:2] == ["--m3-signed-usb-update"]:
+        # ShellExecute(runAs) does not inherit Electron's JSONL pipes.
+        # The elevated helper receives no general worker or filesystem tasks.
+        from recovery_tool.m3_elevation import helper
+        raise SystemExit(helper(sys.argv[2:]))
     configure_worker_stdio()
     install()
     if sys.argv[1:] == ["--check-runtime"]:

@@ -20,7 +20,11 @@ def main() -> None:
     job = request.get("job_dir") or request.get("output_dir")
     print(json.dumps({"type": "progress", "event": {"stage": "probe" if action == "smoke" else action,
                                                       "message": "Offline fixture"}}))
-    if action == "smoke":
+    if action == "sd_models":
+        sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+        from recovery_tool.sd_models import guided_models
+        result = {"models": guided_models()}
+    elif action == "smoke":
         result = {"status": "READY", "kind": "smoke", "summary": "Offline fixture"}
     elif action == "prepare":
         result = {"status": "READY", "kind": kind, "job_dir": job,
@@ -94,6 +98,12 @@ def main() -> None:
                   "requires_confirmation": True, "confirmation_recorded": False,
                   "stock_reboot_acknowledged": scenario == "stock_ack"}
     elif action == "stock_run":
+        if scenario == "guided_models":
+            sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+            from recovery_tool.sd_models import get_sd_model
+            get_sd_model(request["camera_model"])
+            print(json.dumps({"type": "result", "result": {"status": "NO_WRITE", "summary": "Offline guided run " + request["camera_model"]}}), flush=True)
+            return
         attempts = sum(json.loads(line).get("action") == "stock_run"
                        for line in Path(record).read_text().splitlines()) if record else 1
         if scenario == "stock_fresh_failure" and attempts == 1:
@@ -132,6 +142,15 @@ def main() -> None:
                        "normal_mode_status": "NEEDS_USER_ACTION", "current_mode": "UNKNOWN"}
                       if attempts == 1 else
                       {"status": "VERIFIED", "summary": "Offline fresh recovery verified"})
+        elif scenario == "restore_nor_timeout":
+            print(json.dumps({"type": "progress", "event": {
+                "stage": "restore_nor_wait", "message": "Offline waiting for NOR return", "elapsed_seconds": 300}}), flush=True)
+            time.sleep(0.12)
+            result = {"status": "INCOMPLETE", "emmc_status": "VERIFIED", "nor_status": "WAIT_TIMEOUT",
+                      "nor_wait_timeout": True, "task_blocker_retired": True, "normal_return_handled": True,
+                      "normal_mode_status": "NEEDS_USER_ACTION", "current_mode": "UNKNOWN",
+                      "success_with_skips": True, "skipped_regions": [{"name": "cp-nor", "reason": "not_captured"}],
+                      "summary": "NOR writer return not confirmed within host wait"}
         elif scenario == "restore_nor_unsupported":
             result = {"status": "VERIFIED", "nor_status": "UNSUPPORTED", "nor_executed": False,
                       "success_with_skips": True, "skipped_regions": [{"name": "cp-nor",

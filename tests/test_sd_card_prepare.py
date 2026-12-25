@@ -46,11 +46,11 @@ class SdCardPrepareTests(unittest.TestCase):
         expected = {
             "ILCE-7M4": "1.05 1.10 1.11 2.00 2.01 3.00 3.01 3.02 4.00 5.00 5.01 6.00 6.01 6.02",
             "ILCE-7RM5": "2.00 2.01 2.02 3.00 3.01 4.00",
-            "ILCE-7SM3": "3.02 4.00 5.00 5.01",
+            "ILCE-7SM3": "2.15 3.01 3.02 4.00 5.00 5.01",
             "ILCE-9M3": "2.00 2.01 3.00 3.01 4.00",
-            "ILCE-1": "2.02 3.00 3.01 4.00",
+            "ILCE-1": "1.35 2.01 2.02 3.00 3.01 4.00",
             "ILCE-1M2": "2.00 2.01 3.00 4.00",
-            "ILME-FX2": "1.01", "ILME-FX3": "4.00 5.00 6.00 6.02 7.00 7.01 7.02",
+            "ILME-FX2": "1.01", "ILME-FX3": "2.04 2.05 3.00 4.00 5.00 6.00 6.02 7.00 7.01 7.02",
             "ILME-FX3A": "2.00 2.01 2.02",
             "ILME-FX30": "1.02 1.05 2.00 3.00 4.00 5.00 5.02 6.00 6.01",
             "ILME-FX6": "2.00 4.00 5.01 5.02 6.02",
@@ -63,7 +63,8 @@ class SdCardPrepareTests(unittest.TestCase):
                               "version": entry["version"]})
             self.assertIsNone(sd_card_prepare.package_metadata(digest, entry["bytes"] + 1)["model"])
         self.assertEqual(actual, {model: set(versions.split()) for model, versions in expected.items()})
-        self.assertEqual(len(sd_card_prepare.SD_PACKAGES), 62)
+        self.assertEqual(len(sd_card_prepare.SD_PACKAGES), 69)
+        self.assertNotIn("ILCE-7M3", sd_card_prepare.SD_CAMERA_MODELS)
         self.assertIsNone(sd_card_prepare.package_metadata("0" * 64, 100)["model"])
 
     def test_additional_models_stage_only_matching_catalog_identity(self):

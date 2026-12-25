@@ -474,6 +474,9 @@ def capture(folder: Path, *, transport_factory=None, auto_retry_usb: bool = Fals
         receipt.setdefault("previous_failures", []).append({
             "recorded_utc": datetime.now(timezone.utc).isoformat(),
             "error": receipt.get("error"), "failure": receipt.get("failure")})
+    if "camera_model" in receipt and receipt["camera_model"] != camera_model:
+        raise ValueError("saved snapshot camera model differs from the selected model")
+    receipt["camera_model"] = camera_model
     receipt["status"] = "IN_PROGRESS"
     receipt.pop("error", None)
     receipt.pop("failure", None)

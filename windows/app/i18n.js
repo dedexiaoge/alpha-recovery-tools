@@ -1,8 +1,69 @@
 // The source copy is Chinese; every user-facing source phrase has an English rendering.
 // Runtime values (paths, model names, receipt statuses and worker logs) remain unchanged.
 const english = {
+  "此机型暂不支持全量备份或从备份恢复。": "Full backup and restore from backup are not yet available for this model.",
+  "当前机型已更改，请重新检查转接头和连接。": "Camera model changed. Check the adapter and connections again.",
+  "我确认所选机型与当前相机一致": "I confirm the selected model matches the connected camera",
+  "正在识别备份机型…": "Identifying the backup camera model…",
+  "正在通过 USB 传输原始固件…": "Transferring original firmware over USB…",
+  "正在核对原始固件与相机…": "Checking the original firmware and camera…",
+  "正在等待机内更新程序…": "Waiting for the resident updater…",
+  "正在执行机内更新…": "Running the resident updater…",
+
+  "无备份恢复": "Recovery without backup",
+  "选择相机型号": "Choose camera model",
+  "请选择当前连接的相机型号。之后可在窗口顶部更改。": "Choose the connected camera model. You can change it at the top of the window.",
+  "所有操作使用此机型；选择备份时会读取备份中的机型。": "All operations use this model; a selected backup supplies its recorded model.",
+  "通过电脑 USB 恢复原始固件，无需存储卡或备份。": "Recover original firmware over computer USB, without a memory card or backup.",
+  "程序会检查并修复机内更新环境，再传输所选原始固件包。": "Checks and repairs the resident updater, then transfers the selected original firmware package.",
+  "尚未选择固件包。": "No firmware package selected.",
+  "选择原始固件包…": "Choose original firmware package…",
+  "开始无备份恢复": "Start recovery without backup",
+  "请选择原始固件包并确认机型和供电。": "Choose an original firmware package and confirm the model and power.",
+  "将通过 USB 传输所选原始固件包。请保持相机供电和连接，等待程序确认完成。": "The selected original firmware package will be transferred over USB. Keep power and connections stable until completion is confirmed.",
+  "恢复已完成并验证。请检查机身版本、菜单、取景和拍照。": "Recovery completed and verified. Check the body firmware version, menu, live view and photos.",
+
+  '第一部分：存储恢复已完成并验证。\n启动数据重建（NOR）未在 5 分钟内返回确认，结果尚未确认。本次电脑端等待已结束，旧任务已解除阻塞。\n\n请开机检查相机功能和机身版本。如果功能恢复、机身版本正常，就表示恢复成功。\n\n如果功能或机身版本不正常，请按以下步骤重新开始：\n1. 将相机电源拨到 OFF。\n2. 断开相机的所有 USB 连接及其他外部供电，取出电池，等待 1 分钟。\n3. 装回电池，在关机状态下接好 Multi 插头、USB 1（RP2040）和 USB 2（DATA）。\n4. 将相机电源拨到 ON，立即点击“检查连接”。\n5. 进入“恢复已保存状态”，保留所选的同一份备份，点击“从所选备份重新开始”。\n\n备份和本次日志均已保留。\n新任务会重新比较当前内容，只处理仍与备份不同的部分。': 'Part 1: Storage restore is complete and verified.\nThe startup data rebuild (NOR) did not return confirmation within 5 minutes. Its result remains unconfirmed. The computer has stopped waiting, and the previous task no longer blocks a new task.\n\nTurn the camera on and check its functions and body firmware version. If the functions have recovered and the body firmware version is correct, the recovery was successful.\n\nIf the functions or body firmware version are not correct, follow these steps to start again:\n1. Set the camera power switch to OFF.\n2. Disconnect all USB connections and other external power from the camera, remove the battery, and wait 1 minute.\n3. Reinsert the battery. With the camera off, connect the Multi plug, USB 1 (RP2040), and USB 2 (DATA).\n4. Set the camera power switch to ON, then immediately click “Check connection”.\n5. Open “Restore saved state”, keep the same backup selected, and click “Start again from selected backup”.\n\nYour backup and the logs from this attempt have been retained.\nThe new task compares the current contents and handles only the remaining differences from the backup.',
+  '存储恢复已完成，正在等待启动数据重建返回；最多等待 5 分钟。': 'Storage restore is complete. Waiting for the startup data rebuild to return; the maximum wait is 5 minutes.',
+  '存储恢复已完成；启动数据重建结果尚未确认。': 'Storage restore is complete; startup data rebuild is still unconfirmed.',
+  '连接稳定性测试': 'Connection stability test',
+  '检查连接稳定性': 'Check connection stability',
+  '测试持续 5 分钟，每 5 秒检查 RP2040 和 DATA 连接。会进入临时 RAM 恢复模式，不执行备份或 eMMC／NOR 写入。': 'Runs for 5 minutes, checking RP2040 and DATA every 5 seconds. Enters temporary RAM recovery mode without backups or eMMC/NOR writes.',
+  '停止测试': 'Stop test',
+  '正在停止测试，等待当前检查结束…': 'Stopping after the current check…',
+  '正在建立临时 RAM 恢复连接…': 'Establishing the temporary RAM recovery connection…',
+  '正在检查 RP2040 和 DATA 连接…': 'Checking RP2040 and DATA connections…',
+  '正在重建正常到期的 Fastboot 会话…': 'Rebuilding the Fastboot session after its expected expiry…',
+  '正在重连并检查连接状态…': 'Reconnecting and checking connection state…',
+  '连接稳定性测试已完成，未发现异常。': 'Connection stability test completed with no anomalies.',
+  '连接稳定性测试未通过，请查看异常计数和日志。': 'Connection stability test did not pass. Review the anomaly counts and logs.',
+  '测试已停止，未完成稳定性验证。': 'Test stopped. Stability verification was not completed.',
+  '测试未完成，请查看日志中的具体原因。': 'Test incomplete. See the logs for the cause.',
+  '连接稳定性测试运行中': 'Connection stability test running',
+  '连接稳定性测试已结束': 'Connection stability test ended',
+  '已用时间 ': 'Elapsed ',
+  '检查次数：': 'Checks: ',
+  'RP2040 异常：': 'RP2040 anomalies: ',
+  'DATA 异常：': 'DATA anomalies: ',
+  '正常 Fastboot 重建：': 'Expected Fastboot rebuilds: ',
+  '最近检查：': 'Latest check: ',
+  'RP2040：正常': 'RP2040: Healthy',
+  'RP2040：异常': 'RP2040: Anomaly',
+  'RP2040：尚未检查': 'RP2040: Not checked yet',
+  'DATA：正常': 'DATA: Healthy',
+  'DATA：异常': 'DATA: Anomaly',
+  'DATA：尚未检查': 'DATA: Not checked yet',
+  '原因：': 'Cause: ',
+  '相机将保持在临时 RAM 恢复模式，可继续备份或恢复。': 'The camera remains in temporary RAM recovery mode, ready for backup or restore.',
+
   'A7R V 引导恢复': 'A7R V guided recovery',
   '无法进入菜单时，A7R V 可使用 Multi 转接头启动恢复。': 'If the camera cannot open menus, A7R V can start recovery through the Multi adapter.',
+  '此机型的官方更新通过电脑 USB 完成；引导恢复请使用已提取的 DAT。': 'Official updates for this model use a computer USB updater; guided recovery needs an extracted DAT.',
+  ' 引导恢复': ' guided recovery',
+  '我确认相机是 ': 'I confirm this is ',
+  '通过 Multi 转接头进入临时恢复模式，准备从 SD 卡恢复原厂固件。': 'Enter temporary recovery mode through the Multi adapter to prepare factory firmware recovery from SD.',
+  '已完成离线适配，待实机测试。': 'Offline adaptation prepared; pending hardware testing.',
+  '卡槽 B': 'slot B', '槽 B': 'slot B',
   '我确认相机是 A7R V（ILCE-7RM5）': 'I confirm this is an A7R V (ILCE-7RM5)',
   '更多下载链接 🔗': 'More download links 🔗',
   '使用提示': 'Usage tips',
@@ -166,6 +227,7 @@ Object.assign(english, {
   "从 SD 卡恢复原厂系统": "Restore stock system from SD card",
   "ILCE-7M4 恢复工具": "ILCE-7M4 Recovery Tool",
   "使用前准备": "Before you begin",
+  "硬件推荐（CamBridge15）": "Recommended hardware (CamBridge15)",
   "连接示意图": "Connection diagram",
   "导出日志": "Export logs",
   "运行日志": "Activity log",
@@ -559,6 +621,10 @@ Object.assign(english, {
 
 // Operator-facing messages from the worker. Keep the activity log and receipts verbatim.
 const chineseWorker = {
+  'Connection check stopped at a safe boundary; RAM mode was not exited.': '测试已安全停止，未主动退出临时 RAM 恢复模式。',
+  'RAM mode was left active; choose a camera operation.': '相机保持在临时 RAM 恢复模式，可继续备份或恢复。',
+  'Check the recorded USB1/DATA failures and camera connections before another operation.': '请根据日志中的 USB1／DATA 异常检查相机连接，再继续其他操作。',
+
   'Disconnect USB, hold BOOT while reconnecting, then release BOOT and check again':
     '请断开 RP2040（USB 1）与电脑的连接，按住 RP2040 上的 BOOT 键，再将 USB 1 接回电脑。接好后松开 BOOT 键，然后点击“检查转接头”。',
   'RP2040 runtime port did not answer known bridge PING': '检测到 RP2040，尚未验证配套程序。请进入 BOOTSEL 模式后安装。',
@@ -616,7 +682,7 @@ const chineseWorker = {
   'Task complete': '任务已完成。'
 };
 
-const dynamicIds = new Set(['adapterRecoveryTitle', 'adapterRecoveryDescription', 'stockModelLabel', 'fastbootDriverStatus', 'pageTitle', 'statusText', 'boardResult', 'connectionResult', 'sdResult',
+const dynamicIds = new Set(['stabilityTimer', 'stabilityCounts', 'stabilityLast', 'stabilityPhase', 'stabilityResult', 'adapterRecoveryTitle', 'adapterRecoveryDescription', 'stockModelLabel', 'fastbootDriverStatus', 'pageTitle', 'statusText', 'boardResult', 'connectionResult', 'sdResult',
   'stockResult', 'backupResult', 'backupRecoveryResult', 'restoreResult', 'datPath', 'cardPath', 'backupPath',
   'restorePath', 'fastbootRemovalResult', 'restoreStageText', 'restoreBytes', 'logText', 'platformNotice', 'backupTimer', 'restoreTimer', 'norTimer', 'restoreFragments', 'stockTimer', 'officialText', 'targetDAT', 'sdCopyProof', 'stockAdapterState', 'recentBackup']);
 const staticNodes = [];
@@ -633,6 +699,10 @@ for (const id of dynamicIds) {
 }
 let language = localStorage.getItem('camera-recovery-language');
 function translate(text) {
+  if (language === 'en' && Object.hasOwn(english, String(text))) return english[String(text)];
+  if (language === 'en' && /槽 B/.test(String(text))) {
+    return translate(String(text).replaceAll('卡槽 B', '卡槽 1').replaceAll('槽 B', '槽 1')).replaceAll('slot 1', 'slot B');
+  }
   const toEnglish = language === 'en';
   const dictionary = toEnglish ? english : chineseWorker;
   let result = String(text);

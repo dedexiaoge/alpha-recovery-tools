@@ -191,7 +191,9 @@ def decrypt(folder: Path, camera_model: str = "ILCE-7M4"):
         save(manifest_path, manifest)
         return manifest
     # Prefer the model hint, but fall back to the header magic (authoritative).
-    is_a7r3 = camera_model == "ILCE-7RM3" or raw.read_bytes()[:8] == b"82461.00"
+    with raw.open("rb") as _stream:
+        _magic = _stream.read(8)
+    is_a7r3 = camera_model == "ILCE-7RM3" or _magic == b"82461.00"
     if is_a7r3:
         manifest["decryption_status"] = "PLAINTEXT"
     else:

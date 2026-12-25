@@ -429,7 +429,7 @@ class BackendContract(unittest.TestCase):
 
         with patch("recovery_tool.task_backend.verify_stock_sdm2"), \
              patch("recovery_tool.task_backend.build_stock_trigger", side_effect=candidate), \
-             patch("recovery_tool.task_backend.UPDATER_SIZE", 512), \
+             patch.object(Backend, "_stock_updater_size", return_value=512), \
              patch("recovery_tool.task_backend.OEM_SHA256", hashlib.sha256(b"U" * 512).hexdigest()):
             backend._stock_transaction(job, json.loads((job / "task.json").read_text()), FakeTransport())
         manifest = json.loads((job / "manifest.json").read_text())
@@ -455,13 +455,16 @@ class BackendContract(unittest.TestCase):
         seen = []
         def reconstruct(live, dat):
             seen.append((live, dat))
-            return b"O" * 512, {"source": "bundled", "dat_sha256": None}
+            return b"O" * 512, {"source": "bundled", "dat_sha256": None, "camera_model": "ILCE-7M4",
+                                      "old_initrd_sha256": "fixture-custom-initrd",
+                                      "target_initrd_sha256": "fixture-stock-initrd",
+                                      "initrd_replaced": True, "checksum_repaired": True}
         source_module.reconstruct = reconstruct
         with patch.dict(sys.modules, {source_module.__name__: source_module}), \
              patch("recovery_tool.task_backend.verify_stock_sdm2"), \
-             patch("recovery_tool.task_backend.UPDATER_SIZE", 512), \
+             patch.object(Backend, "_stock_updater_size", return_value=512), \
              patch("recovery_tool.task_backend.OEM_SHA256", "different-oem"), \
-             patch("recovery_tool.task_backend.inspect_sd_environment", side_effect=[StockRecoveryError("UPDATER_PROFILE", "custom fixture"), {"stock": True}]), \
+             patch("recovery_tool.task_backend.inspect_sd_environment", side_effect=[StockRecoveryError("UPDATER_PROFILE", "custom fixture"), {"stock": True, "camera_model": "ILCE-7M4", "initrd_sha256": "fixture-stock-initrd"}]), \
              patch("recovery_tool.task_backend.validate_settings", return_value={}), \
              patch("recovery_tool.task_backend.tx.reconcile", return_value={"status": "READY"}):
             result = backend._stock_updater_stage(job, json.loads((job / "task.json").read_text()),
@@ -473,7 +476,7 @@ class BackendContract(unittest.TestCase):
         self.assertIsNone(manifest["metadata"]["source_proof"]["dat_sha256"])
 
 
-    def test_latest_real_settings_flag_slots_cross_sector_boundary(self):
+    def test_saved_settings_reuses_deleted_flag_slots(self):
         saved = (Path.home() / "Library/Application Support/Camera Recovery/Tasks"
                  / "stock_sd_recovery-2026-11-14T23-42-41Z-A45C4A/stock-inputs/attempt-001")
         files = {"nflasha": saved / "sector0.bin", "nflasha1": saved / "updater.bin",
@@ -496,14 +499,26 @@ class BackendContract(unittest.TestCase):
         backend.prepare("stock_sd_recovery", {"sd_ready": True}, job)
         result = backend.stock_plan(job)
         self.assertEqual(result["status"], "READY")
-        self.assertIn("sectors 133, 134, 197", result["summary"])
+        self.assertIn("sectors 133, 197", result["summary"])
         self.assertFalse((job / "updater-stage/manifest.json").exists())
         plan = json.loads((job / "stock-composite-plan.json").read_text())
-        self.assertEqual(plan["settings_sectors"], [133, 134, 197])
-        self.assertEqual(plan["settings_changed_sectors"], 3)
+        self.assertEqual(plan["settings_sectors"], [133, 197])
+        self.assertEqual(plan["settings_changed_sectors"], 2)
         self.assertEqual(json.loads((job / "manifest.json").read_text())["regions"][0]["scope"],
-                         [[133, 135], [197, 198]])
+                         [[133, 134], [197, 198]])
         self.assertFalse((job / "stock-authorization.json").exists())
+        from recovery_tool.stock_fat import Fat
+        from recovery_tool.stock_sd import all_files, make_trigger
+        region = json.loads((job / "manifest.json").read_text())["regions"][0]
+        original, candidate = files["nflasha2"].read_bytes(), Path(region["target"]).read_bytes()
+        before, after = all_files(Fat(original)), all_files(Fat(candidate))
+        self.assertEqual({name: data for name, data in after.items() if name in before and name != "UPDATER/DAT4"},
+                         {name: data for name, data in before.items() if name != "UPDATER/DAT4"})
+        for name in ("MODE", "MODE5"):
+            offset = Fat(candidate).locate("updater/" + name)[0]
+            self.assertEqual(original[offset], 0xe5)
+            self.assertEqual(offset // 512, 133)
+        self.assertEqual(make_trigger(candidate)[0], candidate)
 
     def test_board_reconcile_runtime_ping_skips_write_confirmation(self):
         job = self.root / "board"
@@ -869,7 +884,7 @@ class BackendContract(unittest.TestCase):
                 tx.prepare(stage, kind="updater_restore",
                            regions=[{"name": "nflasha1", "original": self.root / "updater-live.bin",
                                      "target": target_updater}], identity=[], input_files=[dat],
-                           metadata={"settings_profile": "captured-live-6.02-or-6.04",
+                           metadata={"settings_profile": "captured-live-settings",
                                      "settings_baseline": str(baseline)})
             return {"status": "READY"}
 
@@ -889,8 +904,8 @@ class BackendContract(unittest.TestCase):
 
         with patch("recovery_tool.task_backend.verify_stock_sdm2"), \
              patch("recovery_tool.task_backend.build_stock_trigger", candidate), \
-             patch("recovery_tool.task_backend.inspect_sd_environment", return_value={"stock": True}), \
-             patch("recovery_tool.task_backend.UPDATER_SIZE", 512), \
+             patch("recovery_tool.task_backend.inspect_sd_environment", return_value={"stock": True, "camera_model": "ILCE-7M4", "initrd_sha256": "fixture-stock-initrd"}), \
+             patch.object(Backend, "_stock_updater_size", return_value=512), \
              patch.object(Backend, "_stock_updater_stage", updater_stage), \
              patch.object(Backend, "_transport", return_value=FakeTransport()):
             backend = Backend(transport_factory=lambda: self.fail("no device writes"))
@@ -1080,8 +1095,8 @@ class BackendContract(unittest.TestCase):
         with patch.dict("recovery_tool.task_backend.STOCK_CATALOG", {"packages": {tx.digest(dat): {"version": "6.02", "bytes": len(dat.read_bytes())}}}), \
              patch("recovery_tool.task_backend.verify_stock_sdm2"), \
              patch("recovery_tool.task_backend.build_stock_trigger", candidate), \
-             patch("recovery_tool.task_backend.inspect_sd_environment", return_value={"stock": True}), \
-             patch("recovery_tool.task_backend.UPDATER_SIZE", 512), \
+             patch("recovery_tool.task_backend.inspect_sd_environment", return_value={"stock": True, "camera_model": "ILCE-7M4", "initrd_sha256": "fixture-stock-initrd"}), \
+             patch.object(Backend, "_stock_updater_size", return_value=512), \
              patch("recovery_tool.task_backend.OEM_SHA256", hashlib.sha256(b"U" * 512).hexdigest()), \
              patch("recovery_tool.task_backend.tx.reconcile", return_value={"status": "READY"}), \
              patch.object(Backend, "_transport", return_value=FakeTransport()):
@@ -1096,7 +1111,7 @@ class BackendContract(unittest.TestCase):
         self.assertEqual(json.loads((job / "task.json").read_text())["plan_digest"],
                          tx.digest(job / "manifest.json"))
 
-    def test_erlla_stock_gui_task_advances_updater_then_trigger(self):
+    def test_sd_initrd_repair_advances_updater_then_trigger(self):
         job = self.root / "composite-stock"
         job.mkdir()
         dat, oem, baseline = (self.root / name for name in
@@ -1155,6 +1170,7 @@ class BackendContract(unittest.TestCase):
                                            "sparse_sectors": [1]}
 
         with patch.dict("recovery_tool.task_backend.STOCK_CATALOG", {"packages": {tx.digest(dat): {"version": "6.02", "bytes": len(dat.read_bytes())}}}), \
+             patch.object(Backend, "_stock_updater_size", return_value=512), \
              patch("recovery_tool.task_backend.UPDATER_SIZE", 512), \
              patch("recovery_tool.task_backend.BASELINE_SETTINGS_SIZE", 1024), \
              patch("recovery_tool.task_backend.OEM_SHA256", tx.digest(oem)), \
@@ -1176,11 +1192,11 @@ class BackendContract(unittest.TestCase):
             checked_again = backend.reconcile(job)
             result = backend.apply(job)
         self.assertEqual(staged["status"], "READY")
-        self.assertIn("Erlla", staged["summary"])
+        self.assertIn("SD updater initrd repair", staged["summary"])
         self.assertEqual(unknown["status"], "UNKNOWN_AFTER_WRITE")
         self.assertEqual(resumed["status"], "READY")
         self.assertEqual(stock_ready["status"], "READY")
-        self.assertIn("sectors 133 and 197", stock_ready["summary"])
+        self.assertIn("sectors 1;", stock_ready["summary"])
         self.assertEqual(checked_again["status"], "READY")
         self.assertEqual(calls, ["updater-stage", "updater-stage", "composite-stock"])
         self.assertEqual(result["status"], "NEEDS_USER_ACTION")
@@ -1204,22 +1220,25 @@ class BackendContract(unittest.TestCase):
                                         "nflasha2": b"S" * 1024}[name])
         source_module = ModuleType("recovery_tool.stock_updater_source")
         source_module.reconstruct = lambda live, selected: (
-            b"O" * 512, {"profile": "stock-components", "preserved_live_bytes": True})
+            b"O" * 512, {"profile": "stock-components", "preserved_live_bytes": True,
+                          "camera_model": "ILCE-7M4", "old_initrd_sha256": "fixture-custom-initrd",
+                          "target_initrd_sha256": "fixture-stock-initrd",
+                          "initrd_replaced": True, "checksum_repaired": True})
         with patch.dict(sys.modules, {source_module.__name__: source_module}), \
              patch.dict("recovery_tool.task_backend.STOCK_CATALOG", {"packages": {tx.digest(dat): {"version": "6.02", "bytes": len(dat.read_bytes())}}}), \
-             patch("recovery_tool.task_backend.UPDATER_SIZE", 512), \
+             patch.object(Backend, "_stock_updater_size", return_value=512), \
              patch("recovery_tool.task_backend.OEM_SHA256", "different-reviewed-oem"), \
              patch("recovery_tool.task_backend.verify_stock_sdm2"), \
-             patch("recovery_tool.task_backend.inspect_sd_environment", side_effect=[StockRecoveryError("UPDATER_PROFILE", "custom fixture"), {"stock": True}]), \
+             patch("recovery_tool.task_backend.inspect_sd_environment", side_effect=[StockRecoveryError("UPDATER_PROFILE", "custom fixture"), {"stock": True, "camera_model": "ILCE-7M4", "initrd_sha256": "fixture-stock-initrd"}]), \
              patch("recovery_tool.task_backend.validate_settings", return_value={}) as validated, \
              patch("recovery_tool.task_backend.tx.reconcile", return_value={"status": "READY"}), \
              patch.object(Backend, "_transport", return_value=FakeTransport()):
             result = Backend().reconcile(job)
         self.assertEqual(result["status"], "READY")
         self.assertEqual(json.loads((job / "updater-stage/manifest.json").read_text())
-                         ["metadata"]["settings_profile"], "captured-live-6.02-or-6.04")
+                         ["metadata"]["settings_profile"], "captured-live-settings")
         self.assertEqual((job / "updater-probe/attempt-001/settings.bin").read_bytes(), b"S" * 1024)
-        self.assertEqual(validated.call_args.kwargs["expected_versions"], ("6.02", "6.04"))
+        self.assertIsNone(validated.call_args.kwargs["expected_versions"])
         self.assertFalse((job / "manifest.json").exists())
 
     def test_no_history_unknown_updater_stops_read_only(self):

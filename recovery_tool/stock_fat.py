@@ -122,5 +122,28 @@ class Fat:
         struct.pack_into("<I", self.data, entry+28, len(value))
         require(self.read(path) == value, "FAT_VERIFY", "FAT replacement readback mismatch")
 
+    def empty_regular(self, path):
+        """Release only this regular file's owned chain and make it clusterless."""
+        self.validate_ownership()
+        entry, first, _, _ = self.locate(path)
+        require(self.data[entry+20:entry+22] == b"\0\0", "FAT_HIGH_CLUSTER", "Unexpected FAT12/16 high-cluster field")
+        freed = self.chain(first)
+        allowed = [(entry+26, 6)]
+        for cluster in freed:
+            for copy in range(self.nfat):
+                off = self.fat_start + copy*self.fat_size + (cluster*3//2 if self.bits == 12 else cluster*2)
+                value = struct.unpack_from("<H", self.data, off)[0]
+                value = value & (0x000f if cluster & 1 else 0xf000) if self.bits == 12 else 0
+                struct.pack_into("<H", self.data, off, value)
+                allowed.append((off, 2))
+        struct.pack_into("<HI", self.data, entry+26, 0, 0)
+        return allowed, freed
+
+    def delete_regular(self, path):
+        entry = self.locate(path)[0]  # locate rejects directories.
+        allowed, freed = self.empty_regular(path)
+        self.data[entry] = 0xe5  # Never truncate files following the removed row.
+        return allowed + [(entry, 1)], freed
+
     def bytes(self):
         return bytes(self.data)

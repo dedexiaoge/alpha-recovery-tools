@@ -1,4 +1,4 @@
-"""Read-only USB Fastboot transport for RAM payloads (ILCE-7M4 and ILCE-7RM3)."""
+"""USB Fastboot discovery, verified RAM handoff and read-only region access."""
 
 from __future__ import annotations
 
@@ -10,6 +10,9 @@ import os
 from pathlib import Path
 import re
 import sys
+
+from . import ram_payloads as ram
+from .sd_models import SUPPORTED_GUIDED_MODELS, SUPPORTED_STORAGE_MODELS
 
 VID, PID = 0x18D1, 0x4EE0
 PRODUCT = "ILCE-7M4"
@@ -29,18 +32,16 @@ A7R3_STAGE2_LOAD_ADDR = 0xFE300000
 TIMEOUT_MS = 3500
 REGIONS = {"nflashaB0", "nflashaB1", "nflasha", "cp-nor"}
 SONY_VID, SONY_NORMAL_PID = 0x054C, 0x0DA5
-SONY_A7R3_MSC_PID = 0x0BFF
-SD_CAMERA_MODELS = (PRODUCT, "ILCE-7RM5")
+SD_CAMERA_MODELS = SUPPORTED_STORAGE_MODELS
 
 
 def fastboot_products(camera_model: str = PRODUCT) -> tuple[str, ...]:
-    """The RAM payload product identifier(s) a camera model may report."""
-    if camera_model == "ILCE-7RM3":
-        # stage1 reports "ILCE-7RM3", stage2 reports "A7R3".
-        return (A7R3_PRODUCT, A7R3_STAGE1_PRODUCT)
+    """Identify the selected runtime. Its product cannot identify the body."""
     if camera_model not in SD_CAMERA_MODELS:
         raise ValueError(f"Unsupported RAM Fastboot camera model: {camera_model!r}")
-    return (PRODUCT,) if camera_model == PRODUCT else (PRODUCT, camera_model)
+    if ram.uses_pair(camera_model):
+        return (ram.profile(camera_model)["product"],)
+    return (PRODUCT, camera_model) if camera_model == "ILCE-7RM5" else (PRODUCT,)
 
 
 def _record_usb_cleanup_failure(release_error, dispose_error) -> None:
@@ -64,7 +65,7 @@ def _record_usb_cleanup_failure(release_error, dispose_error) -> None:
 def observe_normal_camera_usb(camera_model: str = PRODUCT) -> dict | None:
     """Read USB descriptors only; do not claim an interface or change modes.
 
-    M4 uses its known ordinary-mode PID. R5 observes a single Sony USB
+    M4 uses its known ordinary-mode PID. Other models observe a single Sony USB
     device without assuming the M4 PID. Interface class 8 identifies MSC.
     The product field records the caller-selected model.
     """
@@ -80,9 +81,6 @@ def observe_normal_camera_usb(camera_model: str = PRODUCT) -> dict | None:
     filters = {"idVendor": SONY_VID}
     if camera_model == PRODUCT:
         filters["idProduct"] = SONY_NORMAL_PID
-    elif camera_model == "ILCE-7RM3":
-        # A7R3 service/MSC mode enumerates with this PID (per a7r3-toolkit).
-        filters["idProduct"] = SONY_A7R3_MSC_PID
     matches = list(usb.core.find(find_all=True, backend=backend, **filters) or [])
     if not matches:
         return None
@@ -111,6 +109,10 @@ class FastbootEnumerationUnavailable(FastbootError):
 
 class FastbootIdentityError(FastbootError):
     """A resolved device/descriptor mismatch; bridge reset cannot grant trust."""
+
+
+class StageOnePending(FastbootError):
+    """A probe saw the paired loader. Only explicit RAM entry may continue."""
 
 
 class USBReadError(FastbootError):
@@ -176,6 +178,9 @@ class UsbBackend:
                         "Fastboot serial LANGID absent; cannot verify device identity")
                     continue
                 observed = usb.util.get_string(device, device.iSerialNumber, languages[0])
+            except (ValueError, IndexError) as exc:
+                fatal_descriptor_error = FastbootIdentityError(f"invalid Fastboot serial descriptor: {exc}")
+                continue
             except usb.core.USBError as exc:
                 code = getattr(exc, "backend_error_code", None)
                 if exc.errno in {errno.EACCES, errno.EINVAL, errno.ENOTSUP} or code in {-3, -2, -12}:
@@ -218,6 +223,18 @@ class UsbBackend:
             if attach_only:
                 if self.device.get_active_configuration().bConfigurationValue != 1:
                     raise FastbootError("existing Fastboot USB configuration is unavailable")
+            elif serial == ram.ARM32_USB_SERIAL:
+                # The paired stages share one USB session. A failed descriptor
+                # transfer must not be interpreted as an unconfigured device.
+                import usb.control
+                try:
+                    configuration = usb.control.get_configuration(self.device)
+                except (IndexError, ValueError) as exc:
+                    raise FastbootIdentityError("invalid ARM32 USB configuration reply") from exc
+                if configuration == 0:
+                    self.device.set_configuration(1)
+                elif configuration != 1:
+                    raise FastbootIdentityError(f"unexpected ARM32 USB configuration {configuration}")
             else:
                 try:
                     if self.device.get_active_configuration().bConfigurationValue != 1:
@@ -264,21 +281,22 @@ class UsbBackend:
 
 class FastbootTransport:
     def __init__(self, backend=None, *, require_product: bool = True,
-                 camera_model: str = PRODUCT):
+                 camera_model: str = PRODUCT, handoff: ram.RamPair | None = None):
         self.camera_model = camera_model
         self.expected_products = fastboot_products(camera_model)
-        if camera_model == "ILCE-7RM3":
-            # Accept both stage1 ("A7R3-fastboot") and stage2 ("A7R3-stage2")
-            # serials so the same transport can attach before and after the
-            # stage2 handoff.
-            serials = (A7R3_SERIAL, A7R3_STAGE1_SERIAL)
-        else:
-            serials = ((SERIAL, "ILCE7RM5-fastboot") if camera_model == "ILCE-7RM5" else SERIAL)
+        self.paired = ram.uses_pair(camera_model)
+        self.ram_profile = ram.profile(camera_model)
+        if handoff is not None and (not self.paired or not require_product or
+                                    not isinstance(handoff, ram.RamPair)):
+            raise ValueError("RAM handoff requires a pinned pair and verified ARM32 transport")
+        serials = ((SERIAL, "ILCE7RM5-fastboot") if camera_model == "ILCE-7RM5" else SERIAL)
+        if self.paired:
+            serials = (ram.profile(camera_model)["stage1_serial"], ram.profile(camera_model)["stage2_serial"].decode())
         self.backend = backend if backend is not None else UsbBackend(serial=serials)
         self._verified = False
         if require_product:
             try:
-                self.verify_product()
+                self._verify_session(handoff)
             except BaseException as original:
                 if isinstance(original, OSError) and not isinstance(original, USBReadError):
                     wrapped = USBReadError(f"Fastboot product USB handshake interrupted: {original}",
@@ -322,13 +340,15 @@ class FastbootTransport:
         if self.backend.write(encoded, TIMEOUT_MS) != len(encoded):
             raise FastbootError("short Fastboot command write")
 
-    def _reply(self, allowed=(b"OKAY",)) -> tuple[bytes, bytes]:
+    def _reply(self, allowed=(b"OKAY",), *, infos=None) -> tuple[bytes, bytes]:
         for _ in range(128):
             data = self.backend.read(64, TIMEOUT_MS)
             if len(data) < 4 or len(data) > 64:
                 raise FastbootError(f"invalid Fastboot response length {len(data)}")
             tag, value = data[:4], data[4:]
             if tag == b"INFO":
+                if infos is not None:
+                    infos.append(value)
                 continue
             if tag == b"FAIL":
                 raise FastbootError("Fastboot rejected command: " + value.decode("utf-8", "replace"))
@@ -370,19 +390,87 @@ class FastbootTransport:
         # stage2 jumps immediately; the device may re-enumerate without replying.
 
     def verify_product(self) -> str:
+        self._verified = False
         name = self.command("getvar:product").decode("ascii", "strict")
         if name not in self.expected_products:
             raise FastbootIdentityError(
                 f"unexpected Fastboot product {name!r} for selected {self.camera_model}; "
                 f"expected one of {self.expected_products!r}")
+        if self.paired:
+            serial = self.command("getvar:serialno")
+            if self.command("getvar:version") != b"0.4":
+                raise FastbootIdentityError("unexpected ARM32 Fastboot protocol")
+            if serial == self.ram_profile["stage1_serial"].encode():
+                raise StageOnePending("ARM32 stage1 present. Confirm RAM entry to load the paired stage2.")
+            if (serial != self.ram_profile["stage2_serial"] or
+                    self.command("getvar:version-bootloader") != self.ram_profile["stage2_version"] or
+                    self.command("getvar:read-only") != b"no"):
+                raise FastbootIdentityError("unexpected ARM32 stage2 identity or write capability")
         self._verified = True
         return name
+
+    def _verify_session(self, handoff: ram.RamPair | None):
+        try:
+            self.verify_product()
+            return
+        except StageOnePending:
+            if handoff is None:
+                raise
+        # A failure after download/call is ambiguous. Never replay it as an
+        # enumeration retry or trigger a second reset.
+        try:
+            self._handoff(handoff)
+            self.verify_product()
+        except (FastbootError, OSError) as exc:
+            raise FastbootIdentityError(f"ARM32 stage2 handoff failed: {exc}") from exc
+
+    def _check_memory(self, base: int, expected: bytes):
+        # Up to 64 INFO lines per request, staying inside the normal reply cap.
+        for start in range(0, len(expected), 1024):
+            block = expected[start:start + 1024]
+            self._send(f"oem peek:{base + start:08x}:{len(block):08x}")
+            lines = []
+            self._reply(infos=lines)
+            actual = bytearray()
+            for line in lines:
+                if (not re.fullmatch(rb"[\da-fA-F]{8}:(?: [\da-fA-F]{8}){1,4}", line)
+                        or int(line[:8], 16) != base + start + len(actual)):
+                    raise FastbootIdentityError("invalid ARM32 RAM readback address or format")
+                for word in line[9:].split():
+                    actual.extend(int(word, 16).to_bytes(4, "little"))
+            if actual != block:
+                raise FastbootIdentityError(f"pinned ARM32 RAM bytes differ at {base + start:#x}")
+
+    def _handoff(self, pair: ram.RamPair):
+        self._check_memory(ram.STAGE1_ADDR, pair.stage1[:self.ram_profile["immutable_size"]])
+        size = f"{len(pair.stage2):08x}"
+        self._send("download:" + size)
+        if self._reply((b"DATA",))[1] != size.encode():
+            raise FastbootError("ARM32 stage2 download length differs")
+        for offset in range(0, len(pair.stage2), 4096):
+            chunk = pair.stage2[offset:offset + 4096]
+            if self.backend.write(chunk, TIMEOUT_MS) != len(chunk):
+                raise FastbootError("short ARM32 stage2 download")
+        self._reply()
+        self._send(f"oem load:{ram.STAGE2_ADDR:08x}")
+        self._reply()
+        self._check_memory(ram.STAGE2_ADDR, pair.stage2)
+        # Non-returning Thumb entry inherits stage1's USB endpoints. The next
+        # reply belongs to the first stage2 getvar, not to oem call.
+        self._send(f"oem call:{ram.STAGE2_ADDR | 1:08x}")
+        if self.camera_model in ("ILCE-7M3", "ILCE-7RM3"):
+            self._send("oem emmc-init")
+            self._reply()
 
     def region_size(self, region: str) -> int:
         if not self._verified:
             self.verify_product()
         if not valid_region(region, self.camera_model):
             raise ValueError(f"unsupported region {region!r}")
+        if self.paired and self.camera_model == "ILCE-7M3" and region not in {"nflasha", "nflasha1", "nflasha2"}:
+            raise ValueError(f"unsupported guided ARM32 region {region!r}")
+        if self.paired and self.camera_model == "ILCE-7RM3" and region not in A7R3_REGIONS:
+            raise ValueError(f"unsupported A7R3 region {region!r}")
         if region == "cp-nor":
             return 64 * 1024 * 1024
         value = self.command(f"getvar:partition-size:{region}").decode("ascii", "strict")
@@ -395,7 +483,7 @@ class FastbootTransport:
 
     def read_region(self, region: str, output: str | Path, *, offset: int = 0,
                     length: int | None = None) -> int:
-        """Stage and stream a region; SDM2 nflashaN is decrypted by the payload.
+        """Stream a region using the selected payload protocol.
 
         Preserve an incomplete .partial on failure.
         """
@@ -408,44 +496,12 @@ class FastbootTransport:
         partial = output.with_name(output.name + ".partial")
         if output.exists() or partial.exists():
             raise FileExistsError(f"output or incomplete capture already exists: {output}")
-        if self.camera_model == "ILCE-7RM3":
-            return self._read_region_a7r3(region, output, offset, length)
-        if region == "cp-nor":
-            command = f"oem cetus dumpnor:{offset:x}:{length:x}"
-            chunk_size = 4096
-        else:
-            command = f"oem partition dump {region} {offset // 512:x} {length // 512:x}"
-            chunk_size = 65536
         with partial.open("xb") as stream:
-            try:
-                self.command(command)
-                self._send("upload")
-                _, value = self._reply((b"DATA",))
-            except OSError as exc:
-                raise USBReadError(f"camera USB upload handshake failed for {region} at {offset}: {exc}",
-                                   exc, stage="usb_handshake") from exc
-            if not re.fullmatch(rb"[0-9a-fA-F]{8}", value) or int(value, 16) != length:
-                raise FastbootError("upload DATA length differs from requested read")
-            remaining = length
-            while remaining:
-                want = min(remaining, chunk_size)
-                try:
-                    data = self.backend.read(want, TIMEOUT_MS)
-                except OSError as exc:
-                    raise USBReadError(f"camera USB bulk read failed for {region} at {offset + length - remaining}: {exc}",
-                                       exc, stage="usb_bulk_read") from exc
-                if not data or len(data) > want:
-                    raise FastbootError(f"invalid data chunk at offset {length - remaining}")
+            for data in self._region_chunks(region, offset, length):
                 try:
                     stream.write(data)
                 except OSError as exc:
                     raise DestinationIOError(exc.errno, f"backup destination write failed at {partial}: {exc}") from exc
-                remaining -= len(data)
-            try:
-                self._reply()
-            except OSError as exc:
-                raise USBReadError(f"camera USB upload completion failed for {region}: {exc}",
-                                   exc, stage="usb_completion") from exc
             try:
                 stream.flush()
                 os.fsync(stream.fileno())
@@ -457,50 +513,74 @@ class FastbootTransport:
             raise DestinationIOError(exc.errno, f"backup destination rename failed at {output}: {exc}") from exc
         return length
 
-    def _read_region_a7r3(self, region: str, output: Path, offset: int, length: int) -> int:
-        """Read an A7R3 region via the stage2 ``fetch:<name>:<off>:<size>`` command.
-
-        A7R3 stage2 answers ``DATA<8 hex byte count>`` followed by the raw bytes
-        and a final ``OKAY``. Offsets and sizes are byte-oriented (not sectors),
-        and there is no ``cp-nor`` concept on A7R3.
-        """
-        partial = output.with_name(output.name + ".partial")
-        chunk_size = 0x8000  # 32 KiB, stage2 up_buf size in fb.c
-        # stage2 answers "DATA<8 hex byte count>" then the raw bytes then OKAY.
-        # Do NOT use command() here — it waits for OKAY, but fetch replies DATA.
-        self._send(f"fetch:{region}:{offset:x}:{length:x}")
-        tag, value = self._reply((b"DATA",))
-        if not re.fullmatch(rb"[0-9a-fA-F]{8}", value) or int(value, 16) != length:
-            raise FastbootError("A7R3 fetch DATA length differs from requested read")
-        remaining = length
-        with partial.open("xb") as stream:
+    def _region_chunks(self, region: str, offset: int, length: int):
+        """Read a range already checked against region_size by the caller."""
+        end = offset + length
+        while offset < end:
+            # Paired stage2 advertises 64 KiB fetch and sends at most 32 KiB
+            # per bulk transfer. ARM64 stages the whole requested range once.
+            count = min(65536, end - offset) if self.paired else end - offset
+            chunk_size = 32768 if self.paired else (4096 if region == "cp-nor" else 65536)
             try:
-                while remaining:
-                    want = min(remaining, chunk_size)
-                    data = self.backend.read(want, TIMEOUT_MS)
-                    if not data or len(data) > want:
-                        raise FastbootError(f"invalid A7R3 data chunk at offset {length - remaining}")
-                    stream.write(data)
-                    remaining -= len(data)
-                stream.flush()
-                os.fsync(stream.fileno())
+                if self.paired:
+                    self._send(f"fetch:{region}:{offset:08x}:{count:08x}")
+                else:
+                    command = (f"oem cetus dumpnor:{offset:x}:{count:x}" if region == "cp-nor"
+                               else f"oem partition dump {region} {offset // 512:x} {count // 512:x}")
+                    self.command(command)
+                    self._send("upload")
+                _, value = self._reply((b"DATA",))
             except OSError as exc:
-                if isinstance(exc, DestinationIOError):
-                    raise
-                raise USBReadError(f"A7R3 USB bulk read failed for {region}: {exc}",
-                                   exc, stage="usb_bulk_read") from exc
-            except FastbootError:
-                raise
-        try:
-            self._reply()  # final OKAY
-        except OSError as exc:
-            raise USBReadError(f"A7R3 USB fetch completion failed for {region}: {exc}",
-                               exc, stage="usb_completion") from exc
-        try:
-            partial.replace(output)
-        except OSError as exc:
-            raise DestinationIOError(exc.errno, f"backup destination rename failed at {output}: {exc}") from exc
-        return length
+                raise USBReadError(f"camera USB upload handshake failed for {region} at {offset}: {exc}",
+                                   exc, stage="usb_handshake") from exc
+            if not re.fullmatch(rb"[0-9a-fA-F]{8}", value) or int(value, 16) != count:
+                raise FastbootError("upload DATA length differs from requested read")
+            remaining = count
+            while remaining:
+                want = min(remaining, chunk_size)
+                try:
+                    data = self.backend.read(want, TIMEOUT_MS)
+                except OSError as exc:
+                    raise USBReadError(f"camera USB bulk read failed for {region} at {offset}: {exc}",
+                                       exc, stage="usb_bulk_read") from exc
+                if not data or len(data) > want:
+                    raise FastbootError(f"invalid data chunk at offset {offset}")
+                yield data
+                remaining -= len(data)
+                offset += len(data)
+            try:
+                self._reply()
+            except OSError as exc:
+                raise USBReadError(f"camera USB upload completion failed for {region}: {exc}",
+                                   exc, stage="usb_completion") from exc
+
+    def write_raw_fragment(self, region: str, offset: int, data: bytes) -> None:
+        """M3 only: sparse SKIP plus RAW; never erase or fill adjacent sectors."""
+        import struct
+        if self.camera_model != "ILCE-7M3" or region not in {"nflasha", "nflashaB0", "nflashaB1"}:
+            raise ValueError("Raw storage writes require the selected M3 profile")
+        size = self.region_size(region)
+        if not data or len(data) > 512 * 1024 or (offset | len(data)) % 512 or offset < 0 or offset + len(data) > size:
+            raise ValueError("Raw fragment outside region or staging limit")
+        skip, blocks = offset // 512, len(data) // 512
+        image = struct.pack("<I4H4I", 0xed26ff3a, 1, 0, 28, 12, 512, skip + blocks, 2 if skip else 1, 0)
+        if skip:
+            image += struct.pack("<HHII", 0xcac3, 0, skip, 12)
+        image += struct.pack("<HHII", 0xcac1, 0, blocks, 12 + len(data)) + data
+        self._send(f"download:{len(image):08x}")
+        if self._reply((b"DATA",))[1] != f"{len(image):08x}".encode():
+            raise FastbootError("M3 raw download length differs")
+        for start in range(0, len(image), 65536):
+            block = image[start:start + 65536]
+            if self.backend.write(block, TIMEOUT_MS) != len(block):
+                raise FastbootError("Short raw fragment download")
+        self._reply()
+        self._send("flash:" + region)
+        self._reply()
+
+    def reboot(self):
+        self._send("reboot")
+        self._reply()
 
 
 def main(argv=None) -> int:

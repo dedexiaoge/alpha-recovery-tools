@@ -38,3 +38,19 @@ main{display:flex;flex-direction:column;overflow:hidden;min-height:0}.page.activ
 #sdUsageTips li + li { margin-top: 6px; }
 
 #bootSteps { color: #b91c1c; font-weight: 700; line-height: 1.6; }
+
+.stability-check{border-top:1px solid #ddd;margin-top:16px;padding-top:2px}
+#stabilityCounts,#stabilityLast{font-variant-numeric:tabular-nums;white-space:pre-line}
+#stabilityProgress{margin:0 0 12px;height:7px}
+.card .result.stability-success{color:#26643a;font-weight:600}
+.card .result.stability-warning{color:#805900;font-weight:600}
+.card .result.stability-error{color:#a13e31;font-weight:600}
+
+/* NOR host-wait timeout guidance only; normal success keeps its existing style. */
+.card #restoreResult.nor-timeout-guidance{color:#b91c1c;font-weight:600;line-height:1.8;white-space:pre-wrap}
+
+.camera-model-bar{display:flex;flex-wrap:wrap;align-items:center;gap:12px;margin:0 0 14px}.camera-model-bar span{color:#64748b;font-size:13px}
+
+.hardware-requirements{width:560px;max-width:100%;margin-bottom:14px}.hardware-requirements summary{cursor:pointer;font-weight:600}.adapter-product{display:block;width:560px;max-width:100%;height:auto;object-fit:contain;margin:8px 0 0;border-radius:8px}
+
+.setup-heading{font-size:inherit;font-weight:600;margin-bottom:10px}
