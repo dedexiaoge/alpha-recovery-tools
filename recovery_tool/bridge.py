@@ -16,6 +16,8 @@ import time
 import zlib
 from pathlib import Path
 
+from .sd_models import CXD90045_STORAGE_IDS
+
 # David's ILCE-7M4 uart_boot firmware pings.
 VERSIONS = {b"uart_boot 1", b"uart_boot 2"}
 ARM32_SENDER = b"zve10_uart_od 15"
@@ -254,7 +256,7 @@ class Bridge:
         records = tuple(arm32_records(stage1, token))
         report = on_stage or (lambda name, data: None)
         version = self.ping(arm32=True)
-        if camera_model in ("ILCE-7M3", "ILCE-7RM3") and version != M3_SENDER:
+        if camera_model in CXD90045_STORAGE_IDS and version != M3_SENDER:
             raise BridgeError("CXD90045 RAM entry requires the PP16 Multi adapter firmware")
         report("ping_ack", version)
         if version in (ARM32_SENDER, M3_SENDER):
@@ -265,12 +267,12 @@ class Bridge:
             self.reset()
             report("reset_ack", b"")
             sleep(0.1)
-            deadline = monotonic() + (6 if camera_model in ("ILCE-7M3", "ILCE-7RM3") else 15)
+            deadline = monotonic() + (6 if camera_model in CXD90045_STORAGE_IDS else 15)
             while True:
                 for item in records:
                     self.blob(item)
                     report("record_ack", b"")
-                    sleep(RECORD_GAP if camera_model in ("ILCE-7M3", "ILCE-7RM3") else 0.002)
+                    sleep(RECORD_GAP if camera_model in CXD90045_STORAGE_IDS else 0.002)
                 if monotonic() >= deadline:
                     break
                 sleep(0.05)

@@ -65,9 +65,47 @@ _MODELS = {model.id: model for model in (
 )}
 
 SUPPORTED_GUIDED_MODELS = tuple(_MODELS)
-# Full storage backup/restore models: the guided SD list plus the A7R3
-# (same CXD90045 ARM32 RAM route; it has no guided SD resources yet).
-SUPPORTED_STORAGE_MODELS = tuple(_MODELS) + ("ILCE-7RM3",)
+
+
+@dataclass(frozen=True)
+class StorageModel:
+    """E-mount CXD90045 raw-eMMC storage model (paired ARM32 route)."""
+    id: str
+    name: str
+    experimental: bool = False
+
+
+# Full CXD90045 raw-eMMC candidates. Verified: A7 III, A7R III, A7R IVA.
+# Everything else is an explicitly experimental profile with the same code path.
+CXD90045_STORAGE_MODELS = (
+    StorageModel("ILCE-7M3", "Sony α7 III"),
+    StorageModel("ILCE-7RM3", "Sony α7R III"),
+    StorageModel("ILCE-7RM4A", "Sony α7R IVA"),
+    StorageModel("ILCE-7C", "Sony α7C", experimental=True),
+    StorageModel("ILCE-7RM4", "Sony α7R IV", experimental=True),
+    StorageModel("ILCE-9", "Sony α9", experimental=True),
+    StorageModel("ILCE-9M2", "Sony α9 II", experimental=True),
+    StorageModel("ILCE-6400", "Sony α6400", experimental=True),
+    StorageModel("ILCE-6600", "Sony α6600", experimental=True),
+    StorageModel("ZV-1", "Sony ZV-1", experimental=True),
+    StorageModel("ZV-E10", "Sony ZV-E10", experimental=True),
+)
+CXD90045_STORAGE_IDS = tuple(model.id for model in CXD90045_STORAGE_MODELS)
+VERIFIED_CXD90045_MODELS = tuple(model.id for model in CXD90045_STORAGE_MODELS
+                                 if not model.experimental)
+EXPERIMENTAL_STORAGE_MODELS = tuple(model.id for model in CXD90045_STORAGE_MODELS
+                                    if model.experimental)
+# Full storage backup/restore models: all guided SD models plus CXD90045 raw models.
+SUPPORTED_STORAGE_MODELS = tuple(dict.fromkeys((*_MODELS, *CXD90045_STORAGE_IDS)))
+
+
+def is_cxd90045_storage_model(model: str) -> bool:
+    return model in CXD90045_STORAGE_IDS
+
+
+def storage_models() -> list[dict]:
+    return [{"id": model.id, "name": model.name, "experimental": model.experimental}
+            for model in CXD90045_STORAGE_MODELS]
 
 
 def get_sd_model(model: str) -> SDModel:

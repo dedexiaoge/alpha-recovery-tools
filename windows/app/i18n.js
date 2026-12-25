@@ -729,6 +729,7 @@ function applyLanguage(next) {
   });
   document.querySelectorAll('[data-artwork]').forEach(image => { image.src = 'artwork/' + image.dataset.artwork + (next === 'en' ? '-en' : '') + '.png'; });
   document.getElementById('languageChooser').hidden = true;
+  if (typeof window.refreshModelOptionLabels === 'function') window.refreshModelOptionLabels();
 }
 window.localization = { translate, applyLanguage, selected: () => language };
 if (language === 'en' || language === 'zh') applyLanguage(language);

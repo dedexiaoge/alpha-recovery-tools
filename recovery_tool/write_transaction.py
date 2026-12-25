@@ -26,6 +26,7 @@ from .scoped_restore_plan import _fragments, sparse_fragment
 from .snapshot_compare import _fat_changes
 from .transport import (FastbootTransport, FastbootError, FastbootEnumerationUnavailable,
                         FastbootIdentityError, USBReadError)
+from .sd_models import CXD90045_STORAGE_IDS
 
 SECTOR = 512
 SUPPORTED = {"nflasha1", "nflasha2", "nflasha10", "nflasha11"}
@@ -302,7 +303,7 @@ def _write_response(transport: FastbootTransport, name: str, payload: bytes, sec
                     and name in {"nflasha1", "nflasha2"} and changed_range is not None,
                     "paired RAM writes require a guided P1/P2 fragment")
         else:
-            require(transport.camera_model == "ILCE-7RM3" and fragment_mode
+            require(transport.camera_model in CXD90045_STORAGE_IDS and fragment_mode
                     and changed_range is not None,
                     "paired RAM writes require the A7R3 guarded fragment path")
         start, expected_data = changed_range
@@ -602,7 +603,7 @@ def _apply_fragment_mode(job_dir: Path, manifest: dict, state: dict, *,
         state["epoch"] = 1
         durable_json(job_dir / "journal.json", state)
     with transport_factory() as transport:
-        expected_product = ("A7R3" if getattr(transport, "camera_model", "ILCE-7M4") == "ILCE-7RM3"
+        expected_product = ("A7R3" if getattr(transport, "camera_model", "ILCE-7M4") in CXD90045_STORAGE_IDS
                             else "ILCE-7M4")
         require(transport.verify_product() == expected_product,
                 "unexpected fragment restore Fastboot product")

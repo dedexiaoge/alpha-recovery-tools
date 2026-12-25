@@ -2,7 +2,7 @@
 
 English | [简体中文](README_zh.md)
 
-CamRecovery15 **v0.2.3** supports backup, restore, and recovery without a backup for the α7 III (A7M3 / ILCE-7M3), α7 IV (A7M4 / ILCE-7M4), and α7R V (ILCE-7RM5). The selected model determines how the app prepares the adapter and installs firmware. Backup and restore are also supported for the α7R III (A7R3 / ILCE-7RM3).
+CamRecovery15 **v0.2.3** supports backup, restore, and recovery without a backup for the α7 III (A7M3 / ILCE-7M3), α7 IV (A7M4 / ILCE-7M4), and α7R V (ILCE-7RM5). The selected model determines how the app prepares the adapter and installs firmware. α7R III (A7R3 / ILCE-7RM3) and α7R IVA (A7R4A / ILCE-7RM4A) also support raw full-eMMC backup and restore. The following CXD90045 models use the same raw eMMC path and are offered as **experimental** options in the model selector: α7C, α7R IV, α9, α9 II, α6400, α6600, ZV-1, ZV-E10. The experimental marker is only a selector label; each model still needs physical confirmation.
 
 Guided SD recovery is also available for the α1, α7S III, FX3, FX30, and FX6. These five models still await physical testing and do not support backup or restore from a saved state.
 

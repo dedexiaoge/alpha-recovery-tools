@@ -17,6 +17,8 @@ import sys
 import time
 from datetime import datetime, timezone
 
+from .sd_models import CXD90045_STORAGE_IDS
+
 
 UF2_RELATIVE = Path("ILCE-7M4-RE/tools/uart_boot/build/uart_boot.ino.uf2")
 UF2_SHA256 = "f486230d8e527b5791cef127b823640f8cf011986918c92f23bd56575dd86bfe"
@@ -26,7 +28,7 @@ M3_UF2_RELATIVE = Path("recovery_tool/stock_assets/m3-usb/bridge-pp16.uf2")
 M3_UF2_SHA256 = "38927ef1e02b73bd7e5e4df048f87624b8c837c762bb4b85bafdbcb5599944f6"
 M3_PINGS = (b"zve10_uart_pp 16",)
 
-M3_LIKE_MODELS = ("ILCE-7M3", "ILCE-7RM3")
+M3_LIKE_MODELS = CXD90045_STORAGE_IDS
 
 
 class BoardInstallError(RuntimeError):

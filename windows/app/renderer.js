@@ -340,7 +340,7 @@ async function startRestore() {
   const job = newJob('scoped_restore', parentOf(state.restoreTarget));
   const restoreInputs = { target_snapshot: state.restoreTarget, restore_profile: 'capability',
                           camera_model: connectionCameraModel() };
-  if (connectionCameraModel() === 'ILCE-7RM3' && state.boot0) restoreInputs.boot0 = state.boot0;
+  if (cxd90045StorageModel() && state.boot0) restoreInputs.boot0 = state.boot0;
   const prepared = await run({ action: 'prepare', kind: 'scoped_restore', inputs: restoreInputs,
     output_dir: job }, 'restoreResult');
   if (prepared?.status !== 'READY') {
@@ -415,7 +415,7 @@ async function checkConnection(readOnly) {
   }
   const action = readOnly || before === 'present' ? 'connection_probe' : 'connection_enter_ram';
   const request = { action, confirmed: true, camera_model: connectionCameraModel() };
-  if (connectionCameraModel() === 'ILCE-7RM3' && state.boot0) request.boot0 = state.boot0;
+  if (cxd90045StorageModel() && state.boot0) request.boot0 = state.boot0;
   const result = await run(request, 'connectionResult');
   state.controlVerified = result?.control?.status === 'READY';
   if (result) {
@@ -545,11 +545,26 @@ function updateTimers() {
 }
 setInterval(updateTimers, 1000);
 bind('cameraReady', () => page('connection'));
-const sdModels = [['ILCE-7M4','A7 IV'],['ILCE-7RM5','A7R V'],['ILCE-7RM3','A7R III'],['ILCE-7M3','A7 III'],['ILCE-7SM3','A7S III'],['ILCE-1','A1'],['ILCE-1M2','A1 II'],['ILCE-9M3','A9 III'],['ILME-FX2','FX2'],['ILME-FX3','FX3'],['ILME-FX3A','FX3A'],['ILME-FX6','FX6'],['ILME-FX30','FX30']];
-for (const [id, name] of sdModels) {
-  byId('sdModel').add(new Option(`${name} (${id})`, id));
-  byId('initialModel').add(new Option(`${name} (${id})`, id));
+const sdModels = [['ILCE-7M4','A7 IV'],['ILCE-7RM5','A7R V'],['ILCE-7RM3','A7R III'],['ILCE-7RM4A','A7R IVA'],['ILCE-7M3','A7 III'],['ILCE-7C','A7C'],['ILCE-7RM4','A7R IV'],['ILCE-9','A9'],['ILCE-9M2','A9 II'],['ILCE-6400','α6400'],['ILCE-6600','α6600'],['ZV-1','ZV-1'],['ZV-E10','ZV-E10'],['ILCE-7SM3','A7S III'],['ILCE-1','A1'],['ILCE-1M2','A1 II'],['ILCE-9M3','A9 III'],['ILME-FX2','FX2'],['ILME-FX3','FX3'],['ILME-FX3A','FX3A'],['ILME-FX6','FX6'],['ILME-FX30','FX30']];
+const cxd90045StorageModels = ['ILCE-7M3','ILCE-7RM3','ILCE-7RM4A','ILCE-7C','ILCE-7RM4','ILCE-9','ILCE-9M2','ILCE-6400','ILCE-6600','ZV-1','ZV-E10'];
+const experimentalStorageModels = new Set(['ILCE-7C','ILCE-7RM4','ILCE-9','ILCE-9M2','ILCE-6400','ILCE-6600','ZV-1','ZV-E10']);
+function modelOptionLabel(id, name) {
+  const suffix = experimentalStorageModels.has(id)
+    ? (document.documentElement.lang === 'en' ? ' (experimental)' : '（试验性）') : '';
+  return `${name}${suffix} (${id})`;
 }
+for (const [id, name] of sdModels) {
+  byId('sdModel').add(new Option(modelOptionLabel(id, name), id));
+  byId('initialModel').add(new Option(modelOptionLabel(id, name), id));
+}
+window.refreshModelOptionLabels = () => {
+  for (const select of [byId('sdModel'), byId('initialModel')]) {
+    for (const option of select.options) {
+      const row = sdModels.find(([id]) => id === option.value);
+      if (row) option.textContent = modelOptionLabel(row[0], row[1]);
+    }
+  }
+};
 const savedCameraModel = localStorage.getItem('CameraRecoveryModel');
 if (sdModels.some(([id]) => id === savedCameraModel)) byId('sdModel').value = savedCameraModel;
 byId('initialModel').value = byId('sdModel').value;
@@ -560,7 +575,8 @@ bind('confirmModel', () => {
   byId('modelChooser').hidden = true;
   updateSDModelPresentation();
 });
-function storageModelSupported() { return ['ILCE-7M3', 'ILCE-7M4', 'ILCE-7RM5', 'ILCE-7RM3'].includes(connectionCameraModel()); }
+function cxd90045StorageModel() { return cxd90045StorageModels.includes(connectionCameraModel()); }
+function storageModelSupported() { return ['ILCE-7M4', 'ILCE-7RM5'].includes(connectionCameraModel()) || cxd90045StorageModel(); }
 function usbRecovery() { return byId('sdModel').value === 'ILCE-7M3'; }
 
 function officialInstructions() {
@@ -608,7 +624,7 @@ function chooseBoot0(destinationId) {
 bind('chooseBoot0', chooseBoot0('boot0Path'));
 bind('chooseConnectionBoot0', chooseBoot0('connectionBoot0Path'));
 function refreshA7r3Boot0UI() {
-  const isA7r3 = connectionCameraModel() === 'ILCE-7RM3';
+  const isA7r3 = cxd90045StorageModel();
   byId('a7r3ConnectionBoot0').hidden = !isA7r3;
   byId('a7r3Boot0').hidden = !isA7r3;
 }

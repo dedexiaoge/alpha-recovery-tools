@@ -21,6 +21,7 @@ from .card_connection import (APP_ROOT, MODE_JOURNAL, TASK_ROOT,
                               confirm_stock_update_failed,
                               prepare_card_connection, register_task, return_normal)
 from .transport import observe_normal_camera_usb
+from .sd_models import CXD90045_STORAGE_IDS
 
 backup_fastboot_state = None
 
@@ -146,7 +147,7 @@ def handle(request: dict, backend: Backend | None = None):
         # A7R3 keeps its RAM Fastboot session alive after an explicit entry
         # (backup/restore consume the same session), so it never auto-reboots
         # back to normal mode here.
-        a7r3 = request.get("camera_model") == "ILCE-7RM3"
+        a7r3 = request.get("camera_model") in CXD90045_STORAGE_IDS
         if type(backend) is Backend and not result.get("normal_return_handled") and (
             (action == "connection_enter_ram" and not a7r3 and
              result.get("data", {}).get("status") == "READY") or

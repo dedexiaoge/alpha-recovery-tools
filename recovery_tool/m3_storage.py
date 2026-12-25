@@ -11,6 +11,7 @@ from pathlib import Path
 import tempfile
 from .resumable_region_read import _durable_json, _hash_file
 from .transport import FastbootError, USBReadError, DestinationIOError, FastbootIdentityError
+from .sd_models import CXD90045_STORAGE_IDS
 
 SCHEMA = 'camera-recovery-m3-raw-v1'
 MODEL = 'ILCE-7M3'
@@ -28,7 +29,7 @@ def emit(progress, stage, message, **fields):
 def resolve_snapshot(path, camera_model=None):
     p = Path(path).expanduser().resolve()
     candidates = (p, p/'snapshot')
-    allowed = ({camera_model} if camera_model else {MODEL, 'ILCE-7RM3'})
+    allowed = ({camera_model} if camera_model else set(CXD90045_STORAGE_IDS))
     for folder in candidates:
         manifest = folder/'snapshot.json'
         if manifest.is_file():

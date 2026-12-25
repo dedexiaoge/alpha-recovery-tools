@@ -12,7 +12,7 @@ import re
 import sys
 
 from . import ram_payloads as ram
-from .sd_models import SUPPORTED_GUIDED_MODELS, SUPPORTED_STORAGE_MODELS
+from .sd_models import SUPPORTED_GUIDED_MODELS, SUPPORTED_STORAGE_MODELS, CXD90045_STORAGE_IDS
 
 VID, PID = 0x18D1, 0x4EE0
 PRODUCT = "ILCE-7M4"
@@ -94,7 +94,7 @@ def observe_normal_camera_usb(camera_model: str = PRODUCT) -> dict | None:
 
 
 def valid_region(region: str, camera_model: str = PRODUCT) -> bool:
-    if camera_model == "ILCE-7RM3":
+    if camera_model in CXD90045_STORAGE_IDS:
         return region in A7R3_REGIONS or re.fullmatch(r"nflasha[1-9][0-9]*", region) is not None
     return region in REGIONS or re.fullmatch(r"nflasha[1-9][0-9]*", region) is not None
 
@@ -458,7 +458,7 @@ class FastbootTransport:
         # Non-returning Thumb entry inherits stage1's USB endpoints. The next
         # reply belongs to the first stage2 getvar, not to oem call.
         self._send(f"oem call:{ram.STAGE2_ADDR | 1:08x}")
-        if self.camera_model in ("ILCE-7M3", "ILCE-7RM3"):
+        if self.camera_model in CXD90045_STORAGE_IDS:
             self._send("oem emmc-init")
             self._reply()
 
@@ -467,7 +467,7 @@ class FastbootTransport:
             self.verify_product()
         if not valid_region(region, self.camera_model):
             raise ValueError(f"unsupported region {region!r}")
-        if self.paired and self.camera_model not in ("ILCE-7M3", "ILCE-7RM3") and region not in {"nflasha", "nflasha1", "nflasha2"}:
+        if self.paired and self.camera_model not in CXD90045_STORAGE_IDS and region not in {"nflasha", "nflasha1", "nflasha2"}:
             raise ValueError(f"unsupported guided ARM32 region {region!r}")
         if region == "cp-nor":
             return 64 * 1024 * 1024
@@ -555,7 +555,7 @@ class FastbootTransport:
     def write_raw_fragment(self, region: str, offset: int, data: bytes) -> None:
         """M3 only: sparse SKIP plus RAW; never erase or fill adjacent sectors."""
         import struct
-        if self.camera_model != "ILCE-7M3" or region not in {"nflasha", "nflashaB0", "nflashaB1"}:
+        if self.camera_model not in CXD90045_STORAGE_IDS or region not in {"nflasha", "nflashaB0", "nflashaB1"}:
             raise ValueError("Raw storage writes require the selected M3 profile")
         size = self.region_size(region)
         if not data or len(data) > 512 * 1024 or (offset | len(data)) % 512 or offset < 0 or offset + len(data) > size:

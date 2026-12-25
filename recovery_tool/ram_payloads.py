@@ -11,7 +11,7 @@ import hashlib
 from pathlib import Path
 
 from .bridge import LOAD_ADDR as STAGE1_ADDR
-from .sd_models import get_sd_model
+from .sd_models import get_sd_model, CXD90045_STORAGE_IDS, VERIFIED_CXD90045_MODELS
 
 UPSTREAM = ("https://github.com/dino2048/zv-e10-toolkit/tree/"
             "ea8739294e2691f697e4174a4084414e3dee2bb5/fastboot")
@@ -31,7 +31,7 @@ STAGE2_ADDR = 0xFE300000
 
 
 def uses_pair(camera_model: str) -> bool:
-    if camera_model == "ILCE-7RM3":
+    if camera_model in CXD90045_STORAGE_IDS:
         return True
     return get_sd_model(camera_model).platform == "arm32"
 
@@ -47,25 +47,19 @@ R3_ASSETS = M3_ASSETS
 R3_STAGE2_VERSION = M3_STAGE2_VERSION
 
 def profile(camera_model="ILCE-7M4"):
-    if camera_model == "ILCE-7RM3":
-        return dict(product="A7R3", stage1_serial="A7R3-fastboot", stage2_serial=b"A7R3-stage2",
-                    stage2_version=R3_STAGE2_VERSION, immutable_size=0x1970, assets=R3_ASSETS)
-    if camera_model == "ILCE-7M3":
+    if camera_model in CXD90045_STORAGE_IDS:
         return dict(product="A7R3", stage1_serial="A7R3-fastboot", stage2_serial=b"A7R3-stage2",
                     stage2_version=M3_STAGE2_VERSION, immutable_size=0x1970, assets=M3_ASSETS)
     return dict(product=ARM32_PRODUCT, stage1_serial=ARM32_USB_SERIAL, stage2_serial=ARM32_STAGE2_SERIAL,
                 stage2_version=ARM32_STAGE2_VERSION, immutable_size=STAGE1_IMMUTABLE_SIZE, assets=ARM32_ASSETS)
 
 def pair_metadata(camera_model="ILCE-7M4") -> dict:
-    if camera_model == "ILCE-7RM3":
-        return {"payload_sha256": R3_ASSETS[0][2], "stage2_sha256": R3_ASSETS[1][2],
-                "payload_source": "https://github.com/Kevin2651486613/a7r3-toolkit/tree/bfe803a4072bb41874832a58dac7932f5c7b53e0/fastboot",
-                "hardware_tested": True, "rom_token_verified": True, "storage_payload_hardware_tested": True}
-    if camera_model == "ILCE-7M3":
+    if camera_model in CXD90045_STORAGE_IDS:
         return {"payload_sha256": M3_ASSETS[0][2], "stage2_sha256": M3_ASSETS[1][2],
                 "payload_source": "https://github.com/Kevin2651486613/a7r3-toolkit/tree/bfe803a4072bb41874832a58dac7932f5c7b53e0/fastboot",
-                "hardware_tested": True, "rom_token_verified": True, "storage_payload_hardware_tested": False}
-
+                "hardware_tested": camera_model in VERIFIED_CXD90045_MODELS,
+                "rom_token_verified": True,
+                "storage_payload_hardware_tested": camera_model in VERIFIED_CXD90045_MODELS}
     return {"payload_sha256": ARM32_ASSETS[0][2], "stage2_sha256": ARM32_ASSETS[1][2],
             "payload_source": UPSTREAM, "hardware_tested": False, "rom_token_verified": False}
 

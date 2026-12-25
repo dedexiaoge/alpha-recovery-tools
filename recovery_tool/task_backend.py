@@ -22,7 +22,7 @@ from .stock_sd import (STOCK_DAT_SHA256, PROFILE as STOCK_PROFILE,
 from .stock_trigger import build as build_stock_trigger, _verify_sdm2 as verify_stock_sdm2
 from .stock_profiles import CATALOG as STOCK_CATALOG, inspect_package, package_for_hash
 from .stock_common import StockRecoveryError
-from .sd_models import SUPPORTED_GUIDED_MODELS, get_sd_model
+from .sd_models import SUPPORTED_GUIDED_MODELS, SUPPORTED_STORAGE_MODELS, CXD90045_STORAGE_IDS, get_sd_model
 from .transport import (FastbootTransport, FastbootError, FastbootEnumerationUnavailable,
                         StageOnePending, USBReadError, observe_normal_camera_usb)
 from .restore_session import IdleUSBSession, HostWorkCancelled
@@ -345,12 +345,12 @@ def _backup_reentry_checkpoint(folder: Path) -> None:
 
 
 def expected_fastboot_product(camera_model):
-    return "A7R3" if camera_model == "ILCE-7RM3" else "ILCE-7M4"
+    return "A7R3" if camera_model in CXD90045_STORAGE_IDS else "ILCE-7M4"
 
 
 def _check_model_scope(kind, inputs):
     model = inputs.get("camera_model", "ILCE-7M4")
-    if kind not in ("stock_sd_recovery", "board_install") and model not in ("ILCE-7M4", "ILCE-7RM5", "ILCE-7M3", "ILCE-7RM3"):
+    if kind not in ("stock_sd_recovery", "board_install") and model not in SUPPORTED_STORAGE_MODELS:
         raise ValueError(f"{model} is only available for guided SD recovery")
     if kind == "stock_sd_recovery" and model not in ("ILCE-7M4", "ILCE-7RM5") and inputs.get("payload"):
         raise ValueError("This guided model requires its pinned RAM payload")
@@ -682,7 +682,7 @@ class Backend:
                 "capability_verified": control["status"] == data["status"] == "READY",
                 **({"normal_return_handled": True, "reboot_sent": False,
                     "current_mode": "FASTBOOT" if data["status"] == "READY" else data.get("mode") or "UNKNOWN"}
-                   if camera_model in ("ILCE-7M3", "ILCE-7RM3") else {})}
+                   if camera_model in CXD90045_STORAGE_IDS else {})}
 
     def connection_enter_ram(self, *, confirmed: bool = False,
                              progress: Progress | None = None, camera_model="ILCE-7M4",
@@ -697,27 +697,22 @@ class Backend:
                     "summary": "RAM entry was not confirmed", "next_action": "Confirm the explicit camera mode change first",
                     "requires_confirmation": True, "capability_verified": False,
                     **({"normal_return_handled": True, "reboot_sent": False,
-                        "current_mode": "UNKNOWN"} if camera_model in ("ILCE-7M3", "ILCE-7RM3") else {})}
+                        "current_mode": "UNKNOWN"} if camera_model in CXD90045_STORAGE_IDS else {})}
         before = self.connection_probe(progress, camera_model=camera_model)
         if before["data"]["status"] == "READY":
             return before
         if before["control"]["status"] != "READY" or before["data"]["status"] not in {"MSC", "NORMAL_USB", "UNAVAILABLE"}:
             return before
-        if camera_model == "ILCE-7RM3":
-            if not boot0:
-                return {**before, "status": "NO_WRITE", "capability_verified": False,
-                        "summary": "A7R III RAM entry requires the owner's boot0 backup (nflashaB0.read1.bin) to derive the unlock token",
-                        "next_action": "Select the boot0 backup for this A7R III first"}
+        task_inputs = {"camera_model": camera_model}
+        if camera_model in CXD90045_STORAGE_IDS and boot0:
             from .bridge import extract_a7r3_token_from_boot0
             try:
                 extract_a7r3_token_from_boot0(_path(boot0))
             except (OSError, ValueError) as exc:
                 return {**before, "status": "NO_WRITE", "capability_verified": False,
-                        "summary": f"A7R III boot0 backup is invalid: {exc}",
+                        "summary": f"boot0 backup is invalid: {exc}",
                         "next_action": "Select the original nflashaB0.read1.bin from this camera's backup"}
-            task_inputs = {"camera_model": camera_model, "boot0": str(_path(boot0))}
-        else:
-            task_inputs = {"camera_model": camera_model}
+            task_inputs["boot0"] = str(_path(boot0))
         paired = ram.uses_pair(camera_model)
         pins = ram.pair_metadata(camera_model) if paired else {"payload_sha256": CONNECTION_PAYLOAD_SHA256}
         try:
@@ -794,12 +789,11 @@ class Backend:
             port = ports[0]
         if paired:
             token = None
-            if camera_model == "ILCE-7RM3":
+            if camera_model in CXD90045_STORAGE_IDS:
                 from .bridge import extract_a7r3_token_from_boot0
                 boot0 = inputs.get("boot0")
-                if not boot0:
-                    raise RuntimeError("A7R3 RAM entry requires inputs.boot0 (owner's nflashaB0 backup)")
-                token = extract_a7r3_token_from_boot0(_path(boot0))
+                if boot0:
+                    token = extract_a7r3_token_from_boot0(_path(boot0))
             return self._enter_paired(port, camera_model, progress, token=token)
         payload = _path(inputs.get("payload") or DEFAULT_PAYLOAD).read_bytes()
         expected = task.get("payload_sha256")
@@ -851,9 +845,7 @@ class Backend:
 
     def _enter_paired(self, port, camera_model, progress, token=None):
         pair = ram.load_pair(camera_model)
-        route = {"ILCE-7M3": "verified M3 Multi route", "ILCE-7RM3": "verified A7R3 Multi route"}.get(
-            camera_model, "experimental model route")
-        emit(progress, "bridge", f"{camera_model} paired RAM Fastboot entry ({route})")
+        emit(progress, "bridge", f"{camera_model} paired RAM Fastboot entry (shared CXD90045 route)")
         trace = _BridgeDiagnostic(port, pair.stage1)
         outcome = "bridge_incomplete"
         try:
@@ -864,7 +856,7 @@ class Backend:
                  "while the host checks stage1 and loads the paired stage2.")
             # Stage1 waits up to 30 seconds for a VBUS transition before
             # starting its USB controller when DATA is already connected.
-            deadline = time.monotonic() + (90 if camera_model in ("ILCE-7M3", "ILCE-7RM3") else 50)
+            deadline = time.monotonic() + (90 if camera_model in CXD90045_STORAGE_IDS else 50)
             while time.monotonic() < deadline:
                 try:
                     found = self.transport_factory(camera_model=camera_model, handoff=pair)
@@ -901,7 +893,7 @@ class Backend:
 
     @staticmethod
     def _m3_storage_task(task):
-        return (task.get("inputs", {}).get("camera_model") in ("ILCE-7M3", "ILCE-7RM3") and
+        return (task.get("inputs", {}).get("camera_model") in CXD90045_STORAGE_IDS and
                 task.get("kind") in ("full_backup", "scoped_restore"))
 
     def _m3_prepare_storage(self, kind, inputs, output_dir, progress):
@@ -1017,7 +1009,7 @@ class Backend:
             raise FileExistsError(f"new task directory required: {output_dir}")
         inputs = _inputs(inputs)
         _check_model_scope(kind, inputs)
-        if inputs.get("camera_model") in ("ILCE-7M3", "ILCE-7RM3") and kind in ("full_backup", "scoped_restore"):
+        if inputs.get("camera_model") in CXD90045_STORAGE_IDS and kind in ("full_backup", "scoped_restore"):
             return self._m3_prepare_storage(kind, inputs, output_dir, progress)
         if kind == "scoped_restore":
             inputs["target_snapshot"] = str(_restore_snapshot_folder(_path(inputs["target_snapshot"])))

@@ -95,6 +95,7 @@ private func restoreNORWaitTimeoutText(_ result: [String: Any]) -> String? {
 }
 
 private let englishText: [String: String] = [
+    "（试验性）": " (experimental)",
     "当前机型已更改，请重新检查转接头和连接。": "Camera model changed. Check the adapter and connections again.",
     "我确认所选机型与当前相机一致": "I confirm the selected model matches the connected camera",
     "正在识别备份机型…": "Identifying the backup camera model…",
@@ -573,11 +574,21 @@ private func navigationPageLines(_ page: Page, language: String) -> [String] {
 private struct SDCamera: Identifiable {
     let id: String
     let name: String
+    var experimental: Bool = false
 
     static let models = [
         Self(id: "ILCE-7M4", name: "A7 IV"),
         Self(id: "ILCE-7RM5", name: "A7R V"),
         Self(id: "ILCE-7RM3", name: "A7R III"),
+        Self(id: "ILCE-7RM4A", name: "A7R IVA"),
+        Self(id: "ILCE-7C", name: "A7C", experimental: true),
+        Self(id: "ILCE-7RM4", name: "A7R IV", experimental: true),
+        Self(id: "ILCE-9", name: "A9", experimental: true),
+        Self(id: "ILCE-9M2", name: "A9 II", experimental: true),
+        Self(id: "ILCE-6400", name: "α6400", experimental: true),
+        Self(id: "ILCE-6600", name: "α6600", experimental: true),
+        Self(id: "ZV-1", name: "ZV-1", experimental: true),
+        Self(id: "ZV-E10", name: "ZV-E10", experimental: true),
         Self(id: "ILCE-7M3", name: "A7 III"),
         Self(id: "ILCE-7SM3", name: "A7S III"),
         Self(id: "ILCE-1", name: "A1"),
@@ -588,6 +599,10 @@ private struct SDCamera: Identifiable {
         Self(id: "ILME-FX3A", name: "FX3A"),
         Self(id: "ILME-FX6", name: "FX6"),
         Self(id: "ILME-FX30", name: "FX30"),
+    ]
+    static let cxd90045StorageIDs: Set<String> = [
+        "ILCE-7M3", "ILCE-7RM3", "ILCE-7RM4A", "ILCE-7C", "ILCE-7RM4",
+        "ILCE-9", "ILCE-9M2", "ILCE-6400", "ILCE-6600", "ZV-1", "ZV-E10",
     ]
     static let fx6Instructions = "请安全推出卡片。连接原装 AC 电源，将存有 BODYDATA.DAT 的 SDXC 或 CFexpress Type A 卡插入卡槽 B。打开 Maintenance（维护）→ Version（版本）→ Version Up（版本更新），核对版本后按屏幕提示执行。"
     static let slot1Instructions = "将卡插入卡槽 1，打开菜单 → 设置 → 设置选项 → 版本。如果有“机身”，先选“机身”，再选“软件更新”。请按相机提示核对目标版本并完成更新。"
@@ -948,7 +963,8 @@ private final class WorkerClient {
         "ILCE-7RM5": ["hardware_tested": true, "card_slot": "1"]
     ]
     @Published var sdModelsLoaded = false
-    var storageModelSupported: Bool { ["ILCE-7M3", "ILCE-7M4", "ILCE-7RM5", "ILCE-7RM3"].contains(sdCameraModel) }
+    var cxd90045StorageModel: Bool { SDCamera.cxd90045StorageIDs.contains(sdCameraModel) }
+    var storageModelSupported: Bool { ["ILCE-7M4", "ILCE-7RM5"].contains(sdCameraModel) || cxd90045StorageModel }
     var usbFirmwareRecovery: Bool { sdCameraModel == "ILCE-7M3" }
     var supportsAdapterRecovery: Bool { usbFirmwareRecovery || guidedSDModels[sdCameraModel] != nil }
     var connectionCameraModel: String { sdCameraModel }
@@ -1608,7 +1624,7 @@ private final class WorkerClient {
         connectionMessage = ""
         var request: [String: Any] = ["action": "connection_enter_ram", "confirmed": true,
                                       "camera_model": connectionCameraModel]
-        if connectionCameraModel == "ILCE-7RM3", let boot0 = boot0Path { request["boot0"] = boot0.path }
+        if cxd90045StorageModel, let boot0 = boot0Path { request["boot0"] = boot0.path }
         run(request) { result in
             let control = result["control"] as? [String: Any] ?? [:]
             let data = result["data"] as? [String: Any] ?? [:]
@@ -2005,7 +2021,6 @@ private final class WorkerClient {
         guard powerConfirmed && spaceConfirmed else { taskMessage = "请确认相机供电和保存空间。"; return }
         guard controlVerified else { taskMessage = "请先验证 Multi 转接头。"; return }
         guard let outputDirectory else { taskMessage = "请选择备份保存位置。"; return }
-        if sdCameraModel == "ILCE-7RM3" && boot0Path == nil { taskMessage = "A7R III 需要先选择 boot0 备份（nflashaB0.read1.bin）以提取解锁值。"; return }
         backupStartedAt = Date()
         backupFinishedAt = nil
         backupVerified = false
@@ -2015,7 +2030,7 @@ private final class WorkerClient {
         backupEvidenceState = "正在建立备份任务…"
         backupModeState = ""
         var backupInputs: [String: Any] = ["camera_model": sdCameraModel]
-        if sdCameraModel == "ILCE-7RM3", let boot0 = boot0Path { backupInputs["boot0"] = boot0.path }
+        if cxd90045StorageModel, let boot0 = boot0Path { backupInputs["boot0"] = boot0.path }
         run(["action": "prepare", "kind": "full_backup", "inputs": backupInputs, "output_dir": job]) { result in
             guard self.value(result, "status") == "READY" else {
                 self.backupFinishedAt = Date()
@@ -2159,7 +2174,7 @@ private final class WorkerClient {
         let job = newJob("scoped_restore", in: restoreTarget.deletingLastPathComponent())
         var restoreInputs: [String: Any] = ["target_snapshot": restoreTarget.path,
                                            "camera_model": sdCameraModel, "restore_profile": "capability"]
-        if sdCameraModel == "ILCE-7RM3", let boot0 = boot0Path { restoreInputs["boot0"] = boot0.path }
+        if cxd90045StorageModel, let boot0 = boot0Path { restoreInputs["boot0"] = boot0.path }
         run(["action": "prepare", "kind": "scoped_restore",
              "inputs": restoreInputs, "output_dir": job]) { result in
             guard self.value(result, "status") == "READY" else { self.taskMessage = self.taskResultText(result); return }
@@ -2547,7 +2562,7 @@ private struct ContentView: View {
             HStack {
                 Picker(t("相机型号"), selection: $model.sdCameraModel) {
                     ForEach(SDCamera.models) { camera in
-                        Text("\(camera.name) (\(camera.id))").tag(camera.id)
+                        Text("\(camera.name)\(camera.experimental ? t("（试验性）") : "") (\(camera.id))").tag(camera.id)
                     }
                 }.fixedSize().disabled(model.busy)
                 Text(t("所有操作使用此机型；选择备份时会读取备份中的机型。")).font(.caption).foregroundStyle(.secondary)
@@ -2612,7 +2627,7 @@ private struct ContentView: View {
                 Text(t("选择相机型号")).font(.title2.bold())
                 Text(t("请选择当前连接的相机型号。之后可在窗口顶部更改。"))
                 Picker(t("相机型号"), selection: $model.sdCameraModel) {
-                    ForEach(SDCamera.models) { camera in Text("\(camera.name) (\(camera.id))").tag(camera.id) }
+                    ForEach(SDCamera.models) { camera in Text("\(camera.name)\(camera.experimental ? t("（试验性）") : "") (\(camera.id))").tag(camera.id) }
                 }
                 Button(t("继续")) {
                     UserDefaults.standard.set(model.sdCameraModel, forKey: "CameraRecoveryModel")
@@ -2707,7 +2722,7 @@ private struct ContentView: View {
                     .foregroundStyle(model.dataVerified ? .green : .primary)
                 Text(t("相机当前模式：\(model.currentModeState)"))
                 Text(t(model.connectionMessage)).foregroundStyle(.secondary)
-                if model.sdCameraModel == "ILCE-7RM3" {
+                if model.cxd90045StorageModel {
                     Text(model.boot0Path?.path ?? t("尚未选择 boot0 备份（nflashaB0.read1.bin）。"))
                         .lineLimit(1).font(.caption)
                     Button(t("选择 boot0 备份…")) { chooseBoot0 { model.boot0Path = $0 } }.disabled(model.busy)
@@ -2913,7 +2928,7 @@ private struct ContentView: View {
                 if let job = model.backupJobPath { Text(t("最近任务目录：") + job).font(.caption).textSelection(.enabled) }
                 Toggle(t("相机电量充足，电脑保持唤醒"), isOn: $model.powerConfirmed)
                 Toggle(t("保存位置有足够空间"), isOn: $model.spaceConfirmed)
-                if model.sdCameraModel == "ILCE-7RM3" {
+                if model.cxd90045StorageModel {
                     Text(model.boot0Path?.path ?? t("尚未选择 boot0 备份（nflashaB0.read1.bin）。"))
                         .lineLimit(1).font(.caption)
                     Button(t("选择 boot0 备份…")) { chooseBoot0 { model.boot0Path = $0 } }.disabled(model.busy)
@@ -3609,8 +3624,8 @@ private struct ContentView: View {
                     "https://bluepotato.shop/a7r5images.html",
                   SDCamera.models.first(where: { $0.id == "ILCE-7M4" })?.firmwareDownloadsURL?.absoluteString ==
                     "https://bluepotato.shop/a74images.html",
-                  SDCamera.models.count == 12,
-                  Set(SDCamera.models.map(\.id)).count == 12 else {
+                  SDCamera.models.count == 22,
+                  Set(SDCamera.models.map(\.id)).count == 22 else {
                 throw NSError(domain: "SDCopyProof", code: 5)
             }
             model.loadSDModels()

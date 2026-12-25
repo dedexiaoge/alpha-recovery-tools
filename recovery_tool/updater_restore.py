@@ -13,6 +13,7 @@ import struct
 
 from .stock_fat import Fat
 from .transport import FastbootTransport, FastbootError
+from .sd_models import CXD90045_STORAGE_IDS
 
 REGION = "nflasha1"
 SIZE = 25_100_288
@@ -157,7 +158,7 @@ def _download_flash(transport: FastbootTransport, part: Fragment, region: str = 
             raise RestoreError("short USB download write")
     transport._reply()
     transport._send(f"flash:{region}")
-    if getattr(transport, "camera_model", "ILCE-7M4") == "ILCE-7RM3":
+    if getattr(transport, "camera_model", "ILCE-7M4") in CXD90045_STORAGE_IDS:
         # A7R3 stage2 answers a bare OKAY after flash (no INFO sector count).
         transport._reply()
         return

@@ -61,7 +61,7 @@
     try {
       // run disables all operation buttons synchronously. Only cancellation is available.
       const stabilityRequest = { action: 'connection_stability', camera_model: connectionCameraModel() };
-      if (connectionCameraModel() === 'ILCE-7RM3' && state.boot0) stabilityRequest.boot0 = state.boot0;
+      if (cxd90045StorageModel() && state.boot0) stabilityRequest.boot0 = state.boot0;
       const pending = run(stabilityRequest, 'stabilityResult');
       byId('stopStability').disabled = false;
       const result = await pending;
