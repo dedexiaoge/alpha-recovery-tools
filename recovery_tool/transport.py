@@ -467,10 +467,8 @@ class FastbootTransport:
             self.verify_product()
         if not valid_region(region, self.camera_model):
             raise ValueError(f"unsupported region {region!r}")
-        if self.paired and self.camera_model == "ILCE-7M3" and region not in {"nflasha", "nflasha1", "nflasha2"}:
+        if self.paired and self.camera_model not in ("ILCE-7M3", "ILCE-7RM3") and region not in {"nflasha", "nflasha1", "nflasha2"}:
             raise ValueError(f"unsupported guided ARM32 region {region!r}")
-        if self.paired and self.camera_model == "ILCE-7RM3" and region not in A7R3_REGIONS:
-            raise ValueError(f"unsupported A7R3 region {region!r}")
         if region == "cp-nor":
             return 64 * 1024 * 1024
         value = self.command(f"getvar:partition-size:{region}").decode("ascii", "strict")
