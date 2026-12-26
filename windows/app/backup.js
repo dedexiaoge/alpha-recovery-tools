@@ -129,7 +129,7 @@ async function startBackup() {
     state.backupVerified = true;
     setText('backupResult', state.attachOnly ?
       '机身备份已完成。eMMC、两个启动区和 CP NOR 均已通过双读校验。' :
-      '备份文件和收据已验证。相机当前模式请单独查看日志。再次开始将创建新备份。');
+      '备份文件和收据已验证。备份完成后，相机仍停在临时恢复模式，这是正常现象。请冷启动相机（拔电池启动），开机后自行在相机菜单中检查系统版本即可。再次开始将创建新备份。');
     state.backupJob = null;
   }
 }

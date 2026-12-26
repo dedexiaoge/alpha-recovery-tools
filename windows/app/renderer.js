@@ -340,7 +340,7 @@ function norWaitTimeoutText(result) {
   if (result.nor_status === 'WAIT_TIMEOUT') {
     if (result.nor_wait_timeout !== true || result.task_blocker_retired !== true) return null;
   } else if (!['INCOMPLETE', 'UNKNOWN', 'NOT_STARTED'].includes(result.nor_status)) return null;
-  return "eMMC 存储恢复已完成并验证。\n如果这里显示 eMMC 已恢复、NOR 未恢复，这是正常现象。\n**请冷启动相机（拔电池启动）：关闭电源，断开所有 USB，取出电池，等待 1 分钟，装回电池并开机。开机后自行在相机菜单中检查系统版本，并确认取景、菜单和拍照正常。**\n只有冷启动后系统版本仍不正确或功能异常，才用同一份备份重新恢复。";
+  return "eMMC 存储恢复已完成并验证。\n如果这里显示 eMMC 已恢复、NOR 未恢复，这是正常现象。\n**请冷启动相机（拔电池启动）：关闭电源，断开所有 USB，取出电池，等待 15 秒，装回电池并开机。开机后自行在相机菜单中检查系统版本，并确认取景、菜单和拍照正常。**\n只有冷启动后系统版本仍不正确或功能异常，才用同一份备份重新恢复。";
 }
 
 async function startRestore() {

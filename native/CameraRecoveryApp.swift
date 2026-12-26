@@ -61,7 +61,7 @@ private func restoreSkippedText(_ result: [String: Any]) -> String? {
 private let norWaitTimeoutMessage = """
 eMMC 存储恢复已完成并验证。
 如果这里显示 eMMC 已恢复、NOR 未恢复，这是正常现象。
-**请冷启动相机（拔电池启动）：关闭电源，断开所有 USB，取出电池，等待 1 分钟，装回电池并开机。开机后自行在相机菜单中检查系统版本，并确认取景、菜单和拍照正常。**
+**请冷启动相机（拔电池启动）：关闭电源，断开所有 USB，取出电池，等待 15 秒，装回电池并开机。开机后自行在相机菜单中检查系统版本，并确认取景、菜单和拍照正常。**
 只有冷启动后系统版本仍不正确或功能异常，才用同一份备份重新恢复。
 """
 
@@ -118,7 +118,7 @@ private let englishText: [String: String] = [
     norWaitTimeoutMessage: """
 eMMC storage restore is complete and verified.
 If this screen shows eMMC restored but NOR not restored, that is normal.
-**Cold-start the camera (battery-out boot): turn the power off, disconnect all USB, remove the battery, wait 1 minute, reinsert the battery and power on. After start-up, check the system software version in the camera menu yourself, and confirm that live view, menus and photos work.**
+**Cold-start the camera (battery-out boot): turn the power off, disconnect all USB, remove the battery, wait 15 seconds, reinsert the battery and power on. After start-up, check the system software version in the camera menu yourself, and confirm that live view, menus and photos work.**
 Only if the system version is still incorrect or the camera behaves abnormally after the cold start should you start a new restore from the same backup.
 """,
     "存储恢复已完成，正在等待启动数据重建返回；最多等待 5 分钟。": "Storage restore is complete. Waiting for the startup data rebuild to return; the maximum wait is 5 minutes.",
@@ -519,7 +519,7 @@ Only if the system version is still incorrect or the camera behaves abnormally a
     "相机返回普通模式的状态不明；请保持连接并查看屏幕与日志。": "Return to normal mode is uncertain; keep cables connected and check the screen and log.",
     "安全检查阻止返回普通模式；请保持连接并查看日志。": "A safety check blocked return to normal mode; keep cables connected and read the log.",
     "尚未确认相机返回普通模式；请保持连接并查看屏幕与日志。": "Return to normal mode is unconfirmed; keep cables connected and check the screen and log.",
-    "相机当前模式尚未验证；请查看屏幕与日志。": "The camera's current mode is unverified; check the screen and log.",
+    "备份完成后，相机仍停在临时恢复模式，这是正常现象。请冷启动相机（拔电池启动），开机后自行在相机菜单中检查系统版本即可。": "After the backup, the camera remains in temporary recovery mode. This is normal. Cold-start the camera (battery-out boot), then check the system software version in the camera menu yourself after start-up.",
     "本次检查已完成": "This check is complete",
     "尚未记录更新完成。请查看日志并保持相机供电。": "Update completion was not recorded. Read the log and keep the camera powered.",
     "请先准备转接头。": "Prepare the adapter first.",
@@ -2066,7 +2066,7 @@ private final class WorkerClient {
                         if result["normal_mode_status"] != nil {
                             self.backupModeState = self.backupCurrentModeText(result)
                         } else if self.backupModeState.isEmpty {
-                            self.backupModeState = "相机当前模式尚未验证；请查看屏幕与日志。"
+                            self.backupModeState = "备份完成后，相机仍停在临时恢复模式，这是正常现象。请冷启动相机（拔电池启动），开机后自行在相机菜单中检查系统版本即可。"
                         }
                         self.backupJob = nil
                         self.taskMessage = retryText + "再次点击“开始备份”将建立新的备份。"
@@ -2092,7 +2092,7 @@ private final class WorkerClient {
         case "NEEDS_USER_ACTION":
             return "尚未确认相机返回普通模式；请保持连接并查看屏幕与日志。"
         default:
-            return "相机当前模式尚未验证；请查看屏幕与日志。"
+            return "备份完成后，相机仍停在临时恢复模式，这是正常现象。请冷启动相机（拔电池启动），开机后自行在相机菜单中检查系统版本即可。"
         }
     }
 
@@ -2542,7 +2542,7 @@ private struct ContentView: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
             HStack {
-                Text("CamRecovery15  v0.3.0")
+                Text("CamRecovery15  v0.3.1")
                     .font(.title2.bold())
                 Spacer()
                 Picker("语言 / Language", selection: $language) {
@@ -4330,7 +4330,7 @@ private struct ContentView: View {
                   !timedOut.restoreHasSkippedRegions, !timedOut.restoreHasPartialOutcome,
                   timedOut.restoreNORStatus == "WAIT_TIMEOUT", timedOut.restoreTarget == sameBackup,
                   timedOut.taskMessage == norWaitTimeoutMessage,
-                  timedOut.taskMessage.contains("等待 1 分钟"),
+                  timedOut.taskMessage.contains("等待 15 秒"),
                   timedOut.taskMessage.contains("**请冷启动相机（拔电池启动）"),
                   timedOut.taskMessage.contains("请自行在相机菜单中检查系统版本"),
                   timedOut.taskMessage.contains("只有冷启动后系统版本仍不正确或功能异常，才用同一份备份重新恢复。") else {

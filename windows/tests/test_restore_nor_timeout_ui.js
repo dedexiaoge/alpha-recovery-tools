@@ -77,7 +77,7 @@ function fixture(language, result = timeout) {
       assert.match(message, /eMMC storage restore is complete and verified/);
       assert.match(message, /shows eMMC restored but NOR not restored, that is normal/);
       assert.match(message, /Cold-start the camera \(battery-out boot\)/);
-      assert.match(message, /remove the battery, wait 1 minute/);
+      assert.match(message, /remove the battery, wait 15 seconds/);
       assert.match(message, /check the system software version in the camera menu yourself/);
       assert.match(message, /Only if the system version is still incorrect or the camera behaves abnormally/);
       assert.match(message, /same backup/);
@@ -89,7 +89,7 @@ function fixture(language, result = timeout) {
       assert.match(message, /eMMC 已恢复、NOR 未恢复，这是正常现象/);
       assert.match(message, /请冷启动相机（拔电池启动）/);
       assert.match(message, /所有 USB/);
-      assert.match(message, /取出电池，等待 1 分钟/);
+      assert.match(message, /取出电池，等待 15 秒/);
       assert.match(message, /自行在相机菜单中检查系统版本/);
       assert.match(message, /只有冷启动后系统版本仍不正确或功能异常/);
       assert.match(html, /<strong>请冷启动相机（拔电池启动）：.*<\/strong>/);

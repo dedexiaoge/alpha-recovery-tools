@@ -23,7 +23,7 @@ const english = {
   "将通过 USB 传输所选原始固件包。请保持相机供电和连接，等待程序确认完成。": "The selected original firmware package will be transferred over USB. Keep power and connections stable until completion is confirmed.",
   "恢复已完成并验证。请检查机身版本、菜单、取景和拍照。": "Recovery completed and verified. Check the body firmware version, menu, live view and photos.",
 
-  "eMMC 存储恢复已完成并验证。\n如果这里显示 eMMC 已恢复、NOR 未恢复，这是正常现象。\n**请冷启动相机（拔电池启动）：关闭电源，断开所有 USB，取出电池，等待 1 分钟，装回电池并开机。开机后自行在相机菜单中检查系统版本，并确认取景、菜单和拍照正常。**\n只有冷启动后系统版本仍不正确或功能异常，才用同一份备份重新恢复。": "eMMC storage restore is complete and verified.\nIf this screen shows eMMC restored but NOR not restored, that is normal.\n**Cold-start the camera (battery-out boot): turn the power off, disconnect all USB, remove the battery, wait 1 minute, reinsert the battery and power on. After start-up, check the system software version in the camera menu yourself, and confirm that live view, menus and photos work.**\nOnly if the system version is still incorrect or the camera behaves abnormally after the cold start should you start a new restore from the same backup.",
+  "eMMC 存储恢复已完成并验证。\n如果这里显示 eMMC 已恢复、NOR 未恢复，这是正常现象。\n**请冷启动相机（拔电池启动）：关闭电源，断开所有 USB，取出电池，等待 15 秒，装回电池并开机。开机后自行在相机菜单中检查系统版本，并确认取景、菜单和拍照正常。**\n只有冷启动后系统版本仍不正确或功能异常，才用同一份备份重新恢复。": "eMMC storage restore is complete and verified.\nIf this screen shows eMMC restored but NOR not restored, that is normal.\n**Cold-start the camera (battery-out boot): turn the power off, disconnect all USB, remove the battery, wait 15 seconds, reinsert the battery and power on. After start-up, check the system software version in the camera menu yourself, and confirm that live view, menus and photos work.**\nOnly if the system version is still incorrect or the camera behaves abnormally after the cold start should you start a new restore from the same backup.",
   '存储恢复已完成，正在等待启动数据重建返回；最多等待 5 分钟。': 'Storage restore is complete. Waiting for the startup data rebuild to return; the maximum wait is 5 minutes.',
   "eMMC 存储恢复已完成；NOR 未恢复属于正常现象，请冷启动后自行检查系统版本。": "eMMC storage restore is complete. NOR not restored is normal; cold-start the camera and check the system version yourself.",
   '连接稳定性测试': 'Connection stability test',
@@ -168,7 +168,7 @@ const english = {
   '确认你亲眼观察到此次更新失败。记录后不会自动重新运行恢复。': 'Confirm that you personally observed this update fail. Recording it will not automatically retry recovery.',
   '请确认供电和保存空间。': 'Confirm stable power and enough save space.',
   '请选择备份保存位置。': 'Choose a backup save location.',
-  '备份文件和收据已验证。相机当前模式请单独查看日志。再次开始将创建新备份。': 'Backup files and receipts are verified. Check the log for the camera’s current mode. Starting again creates a new backup.',
+  '备份文件和收据已验证。备份完成后，相机仍停在临时恢复模式，这是正常现象。请冷启动相机（拔电池启动），开机后自行在相机菜单中检查系统版本即可。再次开始将创建新备份。': 'Backup files and receipts are verified. After the backup, the camera remains in temporary recovery mode. This is normal. Cold-start the camera (battery-out boot), then check the system software version in the camera menu yourself after start-up. Starting again creates a new backup.',
   '请确认稳定供电。': 'Confirm stable power.', '请选择已验证备份。': 'Choose a verified backup.',
   '开始恢复已保存状态': 'Start restoring saved state',
   '工具将先对照当前相机和备份，再按受支持的范围执行。请确认供电稳定。': 'The tool compares the camera with the backup, then restores supported regions. Confirm stable power.',
