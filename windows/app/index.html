@@ -34,6 +34,7 @@
       <section class="page" id="connection">
         <div class="card"><h2>连接示意图</h2><img class="wiring" data-artwork="compact-full" src="artwork/compact-full.png" alt="Multi 接相机，USB 1 和 USB 2 接电脑"><p>先将 Multi 插头接相机、USB 1 和 USB 2 的 USB-C 插头接电脑；再打开相机，立即点击“检查连接”进入临时恢复模式并读取 USB 2。</p>
           <div class="actions"><button class="primary" id="checkConnection">检查连接</button><button id="probeControl" hidden>只检查转接头</button></div>
+          <div id="connectionProgress" class="restore-stage" role="status" hidden><span class="spinner" aria-hidden="true"></span><span id="connectionProgressText">正在检查连接…</span></div>
           <div id="a7r3ConnectionBoot0" hidden><label>A7R III boot0 备份（nflashaB0.read1.bin）</label><div class="actions"><button id="chooseConnectionBoot0">选择 boot0 备份</button></div><p class="selection" id="connectionBoot0Path">尚未选择 boot0 备份。</p></div>
           <p class="result" id="connectionResult">尚未检查。</p>
           <div class="stability-check">

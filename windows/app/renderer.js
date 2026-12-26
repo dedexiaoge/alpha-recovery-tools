@@ -418,6 +418,13 @@ bind('installBoard', async () => {
 });
 async function checkConnection(readOnly) {
   if (state.busy) return;
+  byId('connectionProgress').hidden = false;
+  setText('connectionProgressText', '正在检查连接…');
+  try { return await checkConnectionCore(readOnly); }
+  finally { byId('connectionProgress').hidden = true; }
+}
+async function checkConnectionCore(readOnly) {
+  if (state.busy) return;
   const before = await window.camera.fastbootDriverStatus();
   const driverPanel = byId('fastbootDriver');
   function showMissingDriver() {
